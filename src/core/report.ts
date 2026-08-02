@@ -29,6 +29,9 @@ const TOKENS = [
   'CONSOLE_ERRORS',
   'NETWORK_ERRORS',
   'SCREENSHOTS',
+  'EXPLORER_COVERAGE',
+  'EXPLORER_SKIPPED_BY_CODE',
+  'EXPLORER_BUDGETS',
   'STARTED_AT',
   'FINISHED_AT',
   'DURATION_MS',
@@ -102,6 +105,9 @@ export function buildReportVariables(result: QaTestResult): ReportVariables {
     CONSOLE_ERRORS: result.consoleErrors.map((error) => `[${error.timestamp}] ${error.type}: ${error.text}`).join('\n'),
     NETWORK_ERRORS: result.networkErrors.map(formatNetworkError).join('\n'),
     SCREENSHOTS: result.screenshots.join('\n'),
+    EXPLORER_COVERAGE: formatExplorerCoverage(result),
+    EXPLORER_SKIPPED_BY_CODE: formatExplorerSkippedByCode(result),
+    EXPLORER_BUDGETS: formatExplorerBudgets(result),
     STARTED_AT: result.startedAt,
     FINISHED_AT: result.finishedAt,
     DURATION_MS: String(result.durationMs),
@@ -119,6 +125,66 @@ function formatNetworkError(error: QaTestResult['networkErrors'][number]): strin
   const status = error.status === undefined ? 'NO_STATUS' : `${error.status} ${error.statusText ?? ''}`.trim();
   const failure = error.failure ? ` - ${error.failure}` : '';
   return `[${error.timestamp}] ${error.method} ${error.url} ${status}${failure}`;
+}
+
+function formatExplorerCoverage(result: QaTestResult): string {
+  const coverage = result.explorer?.coverage;
+  if (!coverage) {
+    return '';
+  }
+
+  return [
+    formatCount('커버리지', coverage.coveragePct, '%'),
+    formatCount('발견', coverage.discovered, '개'),
+    formatCount('안전 실행 가능', coverage.safeExecutable, '개'),
+    formatCount('실행', coverage.executed, '개'),
+    formatCount('실패', coverage.failed, '개'),
+    formatCount('스킵', coverage.skipped, '개'),
+    formatCount('도달 불가', coverage.unreachable, '개'),
+    formatCount('루프', coverage.looped, '개'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function formatCount(label: string, value: number | undefined, suffix: string): string {
+  return value === undefined ? '' : `${label} ${value}${suffix}`;
+}
+
+function formatExplorerSkippedByCode(result: QaTestResult): string {
+  const skippedByCode = result.explorer?.coverage?.skippedByCode;
+  if (!skippedByCode || Object.keys(skippedByCode).length === 0) {
+    return '';
+  }
+
+  return Object.entries(skippedByCode)
+    .filter((entry): entry is [string, number] => entry[1] !== undefined)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([code, count]) => `${code}: ${count}`)
+    .join('\n');
+}
+
+function formatExplorerBudgets(result: QaTestResult): string {
+  const budgets = result.explorer?.budgets;
+  if (!budgets) {
+    return '';
+  }
+
+  return [
+    formatBudget('maxDepth', budgets.maxDepth),
+    formatBudget('maxPages', budgets.maxPages),
+    formatBudget('maxActions', budgets.maxActions),
+    formatBudget('maxRetriesPerCandidate', budgets.maxRetriesPerCandidate),
+    formatBudget('maxElapsedMs', budgets.maxElapsedMs),
+    formatBudget('checkpointEveryActions', budgets.checkpointEveryActions),
+    formatBudget('sameOriginOnly', budgets.sameOriginOnly),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function formatBudget(label: string, value: number | boolean | undefined): string {
+  return value === undefined ? '' : `${label}=${value}`;
 }
 
 function createSplitTokenPattern(token: ReportToken): RegExp {
@@ -239,8 +305,9 @@ function updateCoverSlide(zip: AdmZip, result: QaTestResult): void {
 function buildPptxFindings(result: QaTestResult): PptxFinding[] {
   const screenshotForStep = (screenshot?: string) => screenshot ?? result.screenshots[0];
   const lastStep = result.steps.at(-1);
+  const explorerContext = formatPptxExplorerContext(result);
   const explorerFindings =
-    result.explorer?.findings.map<PptxFinding>((finding, index) => {
+    result.explorer?.findings?.map<PptxFinding>((finding, index) => {
       const kind: PptxFindingKind =
         finding.status === 'failed' ? 'error' : finding.status === 'skipped' || finding.status === 'unreachable' ? 'uiux' : 'pass';
       const statusLabel =
@@ -260,8 +327,11 @@ function buildPptxFindings(result: QaTestResult): PptxFinding[] {
             : `${statusLabel}: ${finding.label} (${finding.skipCode ?? finding.mutationClass})`,
         action:
           kind === 'pass'
-            ? finding.decisionReason
-            : `${finding.decisionReason} 동일 출처: ${finding.sameOrigin ? '예' : '아니오'}`,
+            ? appendExplorerContext(finding.decisionReason, explorerContext)
+            : appendExplorerContext(
+                `${finding.decisionReason} 동일 출처: ${finding.sameOrigin ? '예' : '아니오'}`,
+                explorerContext,
+              ),
         screenshot: finding.screenshot ?? result.screenshots[index] ?? result.screenshots[0],
         pageUrl: finding.pageUrl,
       };
@@ -322,6 +392,23 @@ function buildPptxFindings(result: QaTestResult): PptxFinding[] {
       breadcrumb: lastStep?.breadcrumb,
     },
   ];
+}
+
+function appendExplorerContext(action: string, explorerContext: string): string {
+  return explorerContext ? `${action}\n${explorerContext}` : action;
+}
+
+function formatPptxExplorerContext(result: QaTestResult): string {
+  if (!result.explorer) {
+    return '';
+  }
+
+  const sections = [
+    `탐색 요약: ${formatExplorerCoverage(result)}`,
+    formatExplorerSkippedByCode(result) ? `스킵 코드: ${formatExplorerSkippedByCode(result).replaceAll('\n', ', ')}` : '',
+    `예산: ${formatExplorerBudgets(result)}`,
+  ].filter(Boolean);
+  return sections.join('\n');
 }
 
 function buildFindingTitle(result: QaTestResult, step?: QaTestResult['steps'][number]): string {

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { generateReport, replaceReportTokens, writeOfficeReport } from '../src/core/report';
+import { buildReportVariables, generateReport, replaceReportTokens, writeOfficeReport } from '../src/core/report';
 import type { QaTestResult } from '../src/shared/contracts';
 
 const REAL_EEM_TEMPLATE_PATH =
@@ -19,6 +19,28 @@ describe('report engine', () => {
 
     expect(outputPath).toBe(path.resolve(artifactDirectory, 'login-run.json'));
     await expect(readFile(outputPath, 'utf8')).resolves.toContain('"title": "로그인 테스트"');
+  });
+
+  it('preserves explorer coverage, skip codes, loops, unreachable, and budgets in JSON output', async () => {
+    const artifactDirectory = await tempDirectory();
+    const result = createResult({ artifactDirectory, id: 'explorer-json', explorer: createExplorerResult() });
+
+    const outputPath = await generateReport(result);
+    const output = JSON.parse(await readFile(outputPath, 'utf8')) as QaTestResult;
+
+    expect(output.explorer?.coverage).toMatchObject({
+      safeExecutable: 5,
+      executed: 2,
+      failed: 0,
+      skipped: 2,
+      unreachable: 1,
+      looped: 3,
+      coveragePct: 40,
+      skippedByCode: {
+        BUDGET_EXHAUSTED: 2,
+      },
+    });
+    expect(output.explorer?.budgets.maxActions).toBe(2);
   });
 
   it.each(['.pptx', '.docx', '.xlsx'])('renders Open XML tokens for %s templates', async (extension) => {
@@ -56,12 +78,71 @@ describe('report engine', () => {
       CONSOLE_ERRORS: 'console',
       NETWORK_ERRORS: 'network',
       SCREENSHOTS: 'screenshot',
+      EXPLORER_COVERAGE: '',
+      EXPLORER_SKIPPED_BY_CODE: '',
+      EXPLORER_BUDGETS: '',
       STARTED_AT: result.startedAt,
       FINISHED_AT: result.finishedAt,
       DURATION_MS: String(result.durationMs),
     });
 
     expect(rendered).toBe('<w:r><w:t>로그인 테스트</w:t></w:r>');
+  });
+
+  it('renders explorer summary placeholders for general Office templates', () => {
+    const result = createResult({ artifactDirectory: '/tmp/qantra', explorer: createExplorerResult() });
+    const variables = buildReportVariables(result);
+
+    expect(variables.EXPLORER_COVERAGE).toBe(
+      '커버리지 40% · 발견 5개 · 안전 실행 가능 5개 · 실행 2개 · 실패 0개 · 스킵 2개 · 도달 불가 1개 · 루프 3개',
+    );
+    expect(variables.EXPLORER_SKIPPED_BY_CODE).toBe('BUDGET_EXHAUSTED: 2');
+    expect(variables.EXPLORER_BUDGETS).toContain('maxActions=2');
+  });
+
+  it('renders empty explorer placeholders for legacy explorer payloads without coverage', () => {
+    const legacyExplorer = {
+      schemaVersion: 'explorer-result.v1',
+      runId: 'legacy-run-1',
+      seedUrl: 'https://example.test/login',
+      finalUrl: 'https://example.test/dashboard',
+      findings: undefined,
+      checkpoints: [],
+      budgets: undefined,
+    } as unknown as NonNullable<QaTestResult['explorer']>;
+    const result = createResult({ artifactDirectory: '/tmp/qantra', explorer: legacyExplorer });
+
+    expect(() => buildReportVariables(result)).not.toThrow();
+    expect(buildReportVariables(result)).toMatchObject({
+      EXPLORER_COVERAGE: '',
+      EXPLORER_SKIPPED_BY_CODE: '',
+      EXPLORER_BUDGETS: '',
+    });
+  });
+
+  it('renders legacy coverage without newer optional explorer fields', () => {
+    const explorer = {
+      ...createExplorerResult(),
+      coverage: {
+        schemaVersion: 'coverage-summary.v1',
+        discovered: 3,
+        safeExecutable: 2,
+        executed: 1,
+        skipped: 1,
+        failed: 0,
+        coveragePct: 50,
+        discoveredByType: { read: 3 },
+      },
+      findings: undefined,
+    } as unknown as NonNullable<QaTestResult['explorer']>;
+    const result = createResult({ artifactDirectory: '/tmp/qantra', explorer });
+    const variables = buildReportVariables(result);
+
+    expect(variables.EXPLORER_COVERAGE).toBe(
+      '커버리지 50% · 발견 3개 · 안전 실행 가능 2개 · 실행 1개 · 실패 0개 · 스킵 1개',
+    );
+    expect(variables.EXPLORER_SKIPPED_BY_CODE).toBe('');
+    expect(variables.EXPLORER_COVERAGE).not.toContain('undefined');
   });
 
   it('rejects unsupported template extensions clearly', async () => {
@@ -219,6 +300,49 @@ describe('report engine', () => {
     expect(output.readAsText('[Content_Types].xml')).toContain('PartName="/ppt/slides/slide7.xml"');
     expect(output.readAsText('ppt/slides/_rels/slide7.xml.rels')).not.toContain('/notesSlide');
     expect(output.getEntry('ppt/media/qantra-screenshot-6.png')).toBeTruthy();
+  });
+
+  it('renders explorer findings with coverage, skip reasons, unreachable, loops, and budgets in EEM PPTX slides', async () => {
+    const artifactDirectory = await tempDirectory();
+    await writeFile(path.join(artifactDirectory, 'finding.png'), sizedPng(1440, 637));
+    const templatePath = path.join(artifactDirectory, 'eem-template.pptx');
+    createEvidencePptxTemplate(templatePath);
+
+    const outputPath = await writeOfficeReport(
+      createResult({
+        artifactDirectory,
+        id: 'explorer-pptx',
+        status: 'PASS',
+        severity: 'LOW',
+        screenshots: ['finding.png'],
+        consoleErrors: [],
+        networkErrors: [],
+        explorer: createExplorerResult(),
+      }),
+      templatePath,
+    );
+    const output = new AdmZip(outputPath);
+
+    expect(output.getEntry('ppt/slides/slide6.xml')).toBeTruthy();
+    expect(output.readAsText('ppt/presentation.xml')).toContain('id="261"');
+    expect(output.readAsText('ppt/_rels/presentation.xml.rels')).toContain('Target="slides/slide6.xml"');
+    expect(output.readAsText('[Content_Types].xml')).toContain('PartName="/ppt/slides/slide6.xml"');
+    expect(output.readAsText('ppt/slides/_rels/slide6.xml.rels')).not.toContain('/notesSlide');
+
+    const firstSlide = output.readAsText('ppt/slides/slide2.xml');
+    expect(firstSlide).toContain('탐색 요약: 커버리지 40%');
+    expect(firstSlide).toContain('스킵 코드: BUDGET_EXHAUSTED: 2');
+    expect(firstSlide).toContain('도달 불가 1개');
+    expect(firstSlide).toContain('루프 3개');
+    expect(firstSlide).toContain('예산: maxDepth=4');
+    expect(firstSlide).toContain('maxActions=2');
+    expect(firstSlide).toContain('<a:off x="1000" y="2000"/>');
+    expect(firstSlide).toContain('<a:ext cx="1440000" cy="637000"/>');
+
+    const budgetSlide = output.readAsText('ppt/slides/slide4.xml');
+    expect(budgetSlide).toContain('안전 정책으로 실행 제외: Export (BUDGET_EXHAUSTED)');
+    expect(budgetSlide).toContain('[UI/UX 문제]');
+    expect(output.readAsText('ppt/slides/slide6.xml')).toContain('도달 불가: Admin (UNREACHABLE)');
   });
 
   it('smoke-renders the real downloaded PPTX template when it is available', async () => {
@@ -430,5 +554,97 @@ function createResult(overrides: Partial<QaTestResult>): QaTestResult {
     ],
     artifactDirectory: '/tmp/qantra-report',
     ...overrides,
+  };
+}
+
+function createExplorerResult(): NonNullable<QaTestResult['explorer']> {
+  return {
+    schemaVersion: 'explorer-result.v1',
+    runId: 'explorer-run-1',
+    seedUrl: 'https://example.test/login',
+    finalUrl: 'https://example.test/dashboard',
+    coverage: {
+      schemaVersion: 'coverage-summary.v1',
+      discovered: 5,
+      safeExecutable: 5,
+      executed: 2,
+      skipped: 2,
+      unreachable: 1,
+      failed: 0,
+      looped: 3,
+      coveragePct: 40,
+      discoveredByType: { read: 5 },
+      skippedByCode: { BUDGET_EXHAUSTED: 2 },
+    },
+    findings: [
+      {
+        candidateId: 'cand-1',
+        label: 'Dashboard',
+        status: 'executed',
+        decisionReason: '동일 출처 읽기 기능을 실행했습니다.',
+        mutationClass: 'read',
+        sameOrigin: true,
+        pageUrl: 'https://example.test/dashboard',
+        fingerprint: 'fp-1',
+        screenshot: 'finding.png',
+      },
+      {
+        candidateId: 'cand-2',
+        label: 'Reports',
+        status: 'executed',
+        decisionReason: '리포트 화면 진입을 확인했습니다.',
+        mutationClass: 'read',
+        sameOrigin: true,
+        pageUrl: 'https://example.test/reports',
+        fingerprint: 'fp-2',
+        screenshot: 'finding.png',
+      },
+      {
+        candidateId: 'cand-3',
+        label: 'Export',
+        status: 'skipped',
+        decisionReason: '액션 예산 소진으로 실행하지 않았습니다.',
+        mutationClass: 'read',
+        sameOrigin: true,
+        skipCode: 'BUDGET_EXHAUSTED',
+        pageUrl: 'https://example.test/reports',
+        fingerprint: 'fp-3',
+        screenshot: 'finding.png',
+      },
+      {
+        candidateId: 'cand-4',
+        label: 'Archive',
+        status: 'skipped',
+        decisionReason: '액션 예산 소진으로 실행하지 않았습니다.',
+        mutationClass: 'read',
+        sameOrigin: true,
+        skipCode: 'BUDGET_EXHAUSTED',
+        pageUrl: 'https://example.test/archive',
+        fingerprint: 'fp-4',
+        screenshot: 'finding.png',
+      },
+      {
+        candidateId: 'cand-5',
+        label: 'Admin',
+        status: 'unreachable',
+        decisionReason: '체크포인트 복원 후 후보 origin에 도달하지 못했습니다.',
+        mutationClass: 'read',
+        sameOrigin: true,
+        skipCode: 'UNREACHABLE',
+        pageUrl: 'https://example.test/admin',
+        fingerprint: 'fp-5',
+        screenshot: 'finding.png',
+      },
+    ],
+    checkpoints: [],
+    budgets: {
+      maxDepth: 4,
+      maxPages: 20,
+      maxActions: 2,
+      maxRetriesPerCandidate: 1,
+      maxElapsedMs: 90_000,
+      checkpointEveryActions: 3,
+      sameOriginOnly: true,
+    },
   };
 }
