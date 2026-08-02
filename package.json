@@ -1,6 +1,6 @@
 {
   "name": "qantra",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "AI-powered desktop QA automation platform",
   "main": "dist/main/main.js",
