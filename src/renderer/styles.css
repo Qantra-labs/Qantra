@@ -1,25 +1,25 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light;
   font-family:
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  background: #0d1117;
-  color: #edf2f7;
-  --bg: #0d1117;
-  --panel: #151b23;
-  --panel-strong: #1c2430;
-  --panel-soft: #111822;
-  --line: #2b3543;
-  --line-strong: #3b4656;
-  --text: #edf2f7;
-  --muted: #9aa8b8;
-  --subtle: #687588;
-  --accent: #37c0b3;
-  --accent-strong: #5ee0d2;
-  --danger: #ff6b6b;
-  --warning: #f3bd4f;
-  --success: #6ad97a;
-  --critical: #e56bff;
-  --shadow: 0 22px 70px rgb(0 0 0 / 36%);
+  background: #f5f7f9;
+  color: #172033;
+  --bg: #f5f7f9;
+  --panel: #ffffff;
+  --panel-strong: #f8fafb;
+  --panel-soft: #f8fafb;
+  --line: #e2e7ec;
+  --line-strong: #cbd4de;
+  --text: #172033;
+  --muted: #667386;
+  --subtle: #8a96a6;
+  --accent: #0f8f83;
+  --accent-strong: #08776d;
+  --danger: #d64545;
+  --warning: #b7791f;
+  --success: #27864b;
+  --critical: #8b4cc4;
+  --shadow: 0 4px 18px rgb(23 32 51 / 5%);
   font-size: 14px;
 }
 
@@ -40,10 +40,7 @@ body {
 body {
   margin: 0;
   min-width: 900px;
-  background:
-    linear-gradient(145deg, rgb(55 192 179 / 8%), transparent 38%),
-    linear-gradient(35deg, rgb(243 189 79 / 7%), transparent 30%),
-    var(--bg);
+  background: var(--bg);
   color: var(--text);
 }
 
@@ -79,7 +76,7 @@ textarea:disabled {
   min-height: 0;
   padding: 20px 16px;
   border-right: 1px solid var(--line);
-  background: rgb(10 14 20 / 82%);
+  background: #ffffff;
 }
 
 .brand-block {
@@ -93,9 +90,9 @@ textarea:disabled {
   width: 40px;
   height: 40px;
   place-items: center;
-  border: 1px solid rgb(94 224 210 / 36%);
+  border: 1px solid #b9ded9;
   border-radius: 8px;
-  background: linear-gradient(135deg, #17262c, #24333a);
+  background: #eaf7f5;
   color: var(--accent-strong);
   font-size: 20px;
   font-weight: 800;
@@ -147,9 +144,9 @@ textarea:disabled {
 
 .side-nav__item--active,
 .side-nav__item:hover {
-  border-color: var(--line);
-  background: #141d28;
-  color: var(--text);
+  border-color: #cce7e3;
+  background: #eff9f7;
+  color: var(--accent-strong);
 }
 
 .nav-icon,
@@ -161,7 +158,14 @@ textarea:disabled {
 }
 
 .nav-icon--report {
-  border-radius: 3px;
+  border-radius: 50%;
+}
+
+.side-nav .nav-icon {
+  width: 6px;
+  height: 6px;
+  border: 0;
+  background: currentColor;
 }
 
 .agent-card {
@@ -191,7 +195,7 @@ textarea:disabled {
   height: 10px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 0 5px rgb(55 192 179 / 14%);
+  box-shadow: 0 0 0 4px rgb(15 143 131 / 12%);
 }
 
 .workspace {
@@ -248,17 +252,17 @@ textarea:disabled {
 }
 
 .run-state[data-tone="active"] {
-  border-color: rgb(55 192 179 / 45%);
+  border-color: rgb(15 143 131 / 35%);
   color: var(--accent-strong);
 }
 
 .run-state[data-tone="success"] {
-  border-color: rgb(106 217 122 / 45%);
+  border-color: rgb(39 134 75 / 35%);
   color: var(--success);
 }
 
 .run-state[data-tone="danger"] {
-  border-color: rgb(255 107 107 / 45%);
+  border-color: rgb(214 69 69 / 35%);
   color: var(--danger);
 }
 
@@ -274,7 +278,7 @@ textarea:disabled {
   min-height: 0;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: rgb(21 27 35 / 88%);
+  background: var(--panel);
   box-shadow: var(--shadow);
 }
 
@@ -326,18 +330,18 @@ textarea:disabled {
   padding: 9px 10px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #101721;
+  background: #fafbfc;
 }
 
 .account-section legend {
   padding: 0 6px;
-  color: #dce5ef;
+  color: var(--text);
   font-size: 13px;
   font-weight: 800;
 }
 
 .field-group label {
-  color: #dce5ef;
+  color: var(--text);
   font-size: 13px;
   font-weight: 700;
 }
@@ -347,7 +351,7 @@ textarea {
   width: 100%;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #0f151e;
+  background: #ffffff;
   color: var(--text);
   outline: none;
 }
@@ -386,7 +390,7 @@ textarea:focus,
 button:focus-visible,
 a:focus-visible {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgb(55 192 179 / 20%);
+  box-shadow: 0 0 0 3px rgb(15 143 131 / 13%);
   outline: none;
 }
 
@@ -410,20 +414,21 @@ a:focus-visible {
 }
 
 .button--primary {
-  border-color: rgb(94 224 210 / 56%);
-  background: #1e756f;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #ffffff;
 }
 
 .button--primary:hover:not(:disabled) {
-  background: #23877f;
+  background: var(--accent-strong);
 }
 
 .button--secondary {
-  background: #17202b;
+  background: #ffffff;
 }
 
 .button--secondary:hover:not(:disabled) {
-  background: #202b38;
+  background: #f2f5f7;
 }
 
 .form-actions {
@@ -454,7 +459,7 @@ a:focus-visible {
   height: 8px;
   overflow: hidden;
   border-radius: 999px;
-  background: #0e141c;
+  background: #edf1f4;
 }
 
 .progress-track__bar {
@@ -483,7 +488,7 @@ a:focus-visible {
   padding: 9px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #101721;
+  background: #fafbfc;
 }
 
 .progress-item__marker {
@@ -557,19 +562,19 @@ a:focus-visible {
   min-height: 38px;
   place-items: center;
   border-radius: 8px;
-  background: #263140;
+  background: #edf1f4;
   color: var(--muted);
   font-weight: 900;
 }
 
 .status-badge--pass {
-  background: rgb(106 217 122 / 16%);
+  background: rgb(39 134 75 / 10%);
   color: var(--success);
 }
 
 .status-badge--fail,
 .status-badge--error {
-  background: rgb(255 107 107 / 16%);
+  background: rgb(214 69 69 / 10%);
   color: var(--danger);
 }
 
@@ -600,7 +605,7 @@ a:focus-visible {
   padding: 11px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #101721;
+  background: #fafbfc;
   overflow: auto;
 }
 
@@ -611,7 +616,7 @@ a:focus-visible {
 
 .result-block h5 {
   margin: 10px 0 6px;
-  color: #dce5ef;
+  color: var(--text);
   font-size: 13px;
 }
 
@@ -633,7 +638,7 @@ a:focus-visible {
   padding: 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #0e141c;
+  background: #ffffff;
 }
 
 .step-card__header strong {
@@ -650,13 +655,13 @@ a:focus-visible {
 }
 
 .status-pill--pass {
-  background: rgb(106 217 122 / 14%);
+  background: rgb(39 134 75 / 10%);
   color: var(--success);
 }
 
 .status-pill--fail,
 .status-pill--error {
-  background: rgb(255 107 107 / 14%);
+  background: rgb(214 69 69 / 10%);
   color: var(--danger);
 }
 
@@ -686,7 +691,7 @@ a:focus-visible {
 
 .analysis-list dd {
   margin: 0;
-  color: #dce5ef;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 
@@ -718,7 +723,7 @@ a:focus-visible {
 
 .screenshots-list li {
   min-height: 54px;
-  color: #dce5ef;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 
