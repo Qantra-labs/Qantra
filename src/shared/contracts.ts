@@ -41,6 +41,14 @@ export interface StepResult {
   durationMs: number;
   error?: string;
   screenshot?: string;
+  pageUrl?: string;
+  breadcrumb?: string;
+  targetBox?: {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  };
 }
 
 export interface QaTestResult {

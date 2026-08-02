@@ -12,6 +12,7 @@ const PPTX_IMAGE_RELATIONSHIP =
   'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image';
 const UI_UX_COLOR = '7030A0';
 const ERROR_COLOR = 'FF0000';
+const PASS_COLOR = '2E7D32';
 const BODY_SLIDE_START = 2;
 const SLIDE_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.slide+xml';
 
@@ -145,7 +146,7 @@ function safeFileName(value: string): string {
   return fileName || 'qantra-report';
 }
 
-type PptxFindingKind = 'uiux' | 'error';
+type PptxFindingKind = 'uiux' | 'error' | 'pass';
 
 interface PptxFinding {
   kind: PptxFindingKind;
@@ -153,6 +154,14 @@ interface PptxFinding {
   problem: string;
   action: string;
   screenshot?: string | undefined;
+  pageUrl?: string | undefined;
+  breadcrumb?: string | undefined;
+  targetBox?: QaTestResult['steps'][number]['targetBox'];
+}
+
+interface ImageDimensions {
+  width: number;
+  height: number;
 }
 
 async function renderEvidencePptxTemplate(zip: AdmZip, result: QaTestResult): Promise<void> {
@@ -172,11 +181,19 @@ async function renderEvidencePptxTemplate(zip: AdmZip, result: QaTestResult): Pr
     let renderedSlide = replaceTitleShapeText(slideXml, finding.title);
     renderedSlide = replaceEvidenceShapeText(renderedSlide, finding);
     renderedSlide = applyFindingAccent(renderedSlide, finding.kind);
-    zip.updateFile(slideName, Buffer.from(renderedSlide, 'utf8'));
 
+    let imageDimensions: ImageDimensions | undefined;
     if (finding.screenshot) {
-      await replaceSlideImage(zip, relationshipName, finding.screenshot, result.artifactDirectory, findingIndex + 1);
+      imageDimensions = await replaceSlideImage(
+        zip,
+        relationshipName,
+        finding.screenshot,
+        result.artifactDirectory,
+        findingIndex + 1,
+      );
     }
+    renderedSlide = updateFindingHighlight(renderedSlide, finding.targetBox, imageDimensions);
+    zip.updateFile(slideName, Buffer.from(renderedSlide, 'utf8'));
   }
 
   pruneUnusedBodySlides(zip, findings.length);
@@ -221,30 +238,40 @@ function updateCoverSlide(zip: AdmZip, result: QaTestResult): void {
 
 function buildPptxFindings(result: QaTestResult): PptxFinding[] {
   const screenshotForStep = (screenshot?: string) => screenshot ?? result.screenshots[0];
+  const lastStep = result.steps.at(-1);
   const failedSteps = result.steps
     .filter((step) => step.status !== 'PASS')
     .map<PptxFinding>((step) => ({
       kind: 'error',
-      title: buildFindingTitle(result, step.description),
-      problem: `단계 ${step.index} "${step.description}" 실행 중 ${step.error ?? result.actual} 문제가 재현되었습니다.`,
-      action: result.expected || '재현 단계와 오류 원인을 확인해 기능이 정상 동작하도록 수정해야 합니다.',
+      title: buildFindingTitle(result, step),
+      problem: `단계 ${step.index} "${step.description}" 실패: ${step.error ?? result.actual}`,
+      action: result.expected
+        ? `기대 결과: ${result.expected}`
+        : '재현 단계와 오류 원인을 확인해 기능이 정상 동작하도록 수정해야 합니다.',
       screenshot: screenshotForStep(step.screenshot),
+      pageUrl: step.pageUrl,
+      breadcrumb: step.breadcrumb,
+      targetBox: step.targetBox,
     }));
 
   const consoleFindings = result.consoleErrors.map<PptxFinding>((error, index) => ({
     kind: 'error',
-    title: buildFindingTitle(result, `콘솔 오류 ${index + 1}`),
+    title: buildFindingTitle(result, lastStep),
     problem: `${error.type}: ${error.text}`,
     action: '프론트엔드 런타임 오류 원인을 확인하고 사용자 동작 중 예외가 발생하지 않도록 수정해야 합니다.',
     screenshot: result.screenshots[index] ?? result.screenshots[0],
+    pageUrl: lastStep?.pageUrl,
+    breadcrumb: lastStep?.breadcrumb,
   }));
 
   const networkFindings = result.networkErrors.map<PptxFinding>((error, index) => ({
     kind: 'error',
-    title: buildFindingTitle(result, `네트워크 오류 ${index + 1}`),
+    title: buildFindingTitle(result, lastStep),
     problem: formatNetworkError(error),
     action: 'API 응답 상태와 실패 원인을 확인하고 요청이 정상 처리되도록 수정해야 합니다.',
     screenshot: result.screenshots[index] ?? result.screenshots[0],
+    pageUrl: lastStep?.pageUrl,
+    breadcrumb: lastStep?.breadcrumb,
   }));
 
   const findings = [...failedSteps, ...consoleFindings, ...networkFindings];
@@ -254,17 +281,40 @@ function buildPptxFindings(result: QaTestResult): PptxFinding[] {
 
   return [
     {
-      kind: 'uiux',
-      title: buildFindingTitle(result, result.title),
-      problem: result.actual || result.purpose,
-      action: result.expected || '사용자가 기대하는 흐름에 맞게 화면과 동작을 개선해야 합니다.',
+      kind: 'pass',
+      title: buildFindingTitle(result, lastStep),
+      problem: '계획된 테스트 단계가 모두 통과했습니다.',
+      action: `${result.steps.length}개 단계 실행, Console 오류 ${result.consoleErrors.length}건, Network 오류 ${result.networkErrors.length}건을 확인했습니다.`,
       screenshot: result.screenshots[0],
+      pageUrl: lastStep?.pageUrl,
+      breadcrumb: lastStep?.breadcrumb,
     },
   ];
 }
 
-function buildFindingTitle(result: QaTestResult, section: string): string {
-  return `홈 > ${section || formatPptxTarget(result.url)} --> [QC 권한 계정]`;
+function buildFindingTitle(result: QaTestResult, step?: QaTestResult['steps'][number]): string {
+  const path = formatBreadcrumbPath(step?.breadcrumb, step?.pageUrl ?? result.url);
+  return `${path} > [QC 권한 계정]`;
+}
+
+function formatBreadcrumbPath(breadcrumb: string | undefined, pageUrl: string): string {
+  const normalizedBreadcrumb = breadcrumb
+    ?.replace(/\s*(?:>|›|→|»)\s*/g, ' > ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (normalizedBreadcrumb) {
+    return normalizedBreadcrumb.startsWith('홈') ? normalizedBreadcrumb : `홈 > ${normalizedBreadcrumb}`;
+  }
+
+  try {
+    const segments = new URL(pageUrl).pathname
+      .split('/')
+      .filter(Boolean)
+      .map((segment) => decodeURIComponent(segment).replace(/[-_]+/g, ' '));
+    return ['홈', ...segments].join(' > ');
+  } catch {
+    return '홈';
+  }
 }
 
 function formatPptxTarget(url: string): string {
@@ -282,7 +332,9 @@ function replaceTitleShapeText(slideXml: string, title: string): string {
 
 function replaceEvidenceShapeText(slideXml: string, finding: PptxFinding): string {
   const replacement =
-    finding.kind === 'uiux'
+    finding.kind === 'pass'
+      ? `[테스트 결과]\n- ${finding.problem}\n[확인 내용]\n- ${finding.action}`
+      : finding.kind === 'uiux'
       ? `[UI/UX 문제]\n- ${finding.problem}\n[UI/UX 개선]\n- ${finding.action}`
       : `[오류사항]\n- ${finding.problem}\n[조치사항]\n- ${finding.action}`;
 
@@ -345,8 +397,8 @@ function replaceParagraphText(paragraphXml: string, text: string): string {
 }
 
 function applyFindingAccent(slideXml: string, kind: PptxFindingKind): string {
-  const color = kind === 'uiux' ? UI_UX_COLOR : ERROR_COLOR;
-  return slideXml.replace(/<a:srgbClr val="(?:7030A0|FF0000)"\/>/g, `<a:srgbClr val="${color}"/>`);
+  const color = kind === 'pass' ? PASS_COLOR : kind === 'uiux' ? UI_UX_COLOR : ERROR_COLOR;
+  return slideXml.replace(/<a:srgbClr val="(?:7030A0|FF0000|2E7D32)"\/>/g, `<a:srgbClr val="${color}"/>`);
 }
 
 function extractDrawingText(xml: string): string {
@@ -368,19 +420,20 @@ async function replaceSlideImage(
   screenshotPath: string,
   artifactDirectory: string,
   mediaIndex: number,
-): Promise<void> {
+): Promise<ImageDimensions | undefined> {
   const resolvedScreenshot = path.resolve(artifactDirectory, screenshotPath);
   const image = await readFile(resolvedScreenshot).catch(() => undefined);
   if (!image) {
-    return;
+    return undefined;
   }
+  const imageDimensions = readPngDimensions(image);
 
   const mediaName = `ppt/media/qantra-screenshot-${mediaIndex}.png`;
   zip.addFile(mediaName, image);
 
   const relationshipXml = zip.readAsText(relationshipName);
   if (!relationshipXml) {
-    return;
+    return imageDimensions;
   }
 
   let updated = relationshipXml;
@@ -398,6 +451,88 @@ async function replaceSlideImage(
   }
 
   zip.updateFile(relationshipName, Buffer.from(updated, 'utf8'));
+  return imageDimensions;
+}
+
+function readPngDimensions(image: Buffer): ImageDimensions | undefined {
+  if (image.length < 24 || image.subarray(12, 16).toString('ascii') !== 'IHDR') {
+    return undefined;
+  }
+
+  const width = image.readUInt32BE(16);
+  const height = image.readUInt32BE(20);
+  return width > 0 && height > 0 ? { width, height } : undefined;
+}
+
+function updateFindingHighlight(
+  slideXml: string,
+  targetBox: PptxFinding['targetBox'],
+  imageDimensions: ImageDimensions | undefined,
+): string {
+  const screenshotFrame = readScreenshotFrame(slideXml);
+  const canPositionHighlight = Boolean(targetBox && imageDimensions && screenshotFrame);
+
+  return slideXml.replace(/<p:sp>[\s\S]*?<\/p:sp>/g, (shapeXml) => {
+    if (extractDrawingText(shapeXml).trim() || !hasFindingAccent(shapeXml)) {
+      return shapeXml;
+    }
+    if (!canPositionHighlight || !targetBox || !imageDimensions || !screenshotFrame) {
+      return '';
+    }
+
+    const padding = 8;
+    const left = Math.max(0, targetBox.x - padding);
+    const top = Math.max(0, targetBox.y - padding);
+    const right = Math.min(imageDimensions.width, targetBox.x + targetBox.width + padding);
+    const bottom = Math.min(imageDimensions.height, targetBox.y + targetBox.height + padding);
+    if (right <= left || bottom <= top) {
+      return '';
+    }
+
+    const x = screenshotFrame.x + (left / imageDimensions.width) * screenshotFrame.width;
+    const y = screenshotFrame.y + (top / imageDimensions.height) * screenshotFrame.height;
+    const width = ((right - left) / imageDimensions.width) * screenshotFrame.width;
+    const height = ((bottom - top) / imageDimensions.height) * screenshotFrame.height;
+    return replaceShapeTransform(shapeXml, x, y, width, height);
+  });
+}
+
+function readScreenshotFrame(
+  slideXml: string,
+): { x: number; y: number; width: number; height: number } | undefined {
+  const picture = slideXml.match(/<p:pic>[\s\S]*?<\/p:pic>/)?.[0];
+  if (!picture) {
+    return undefined;
+  }
+
+  const offset = picture.match(/<a:off\b[^>]*x="(\d+)"[^>]*y="(\d+)"[^>]*\/>/);
+  const extent = picture.match(/<a:ext\b[^>]*cx="(\d+)"[^>]*cy="(\d+)"[^>]*\/>/);
+  if (!offset || !extent) {
+    return undefined;
+  }
+
+  return {
+    x: Number(offset[1]),
+    y: Number(offset[2]),
+    width: Number(extent[1]),
+    height: Number(extent[2]),
+  };
+}
+
+function hasFindingAccent(shapeXml: string): boolean {
+  return /<a:srgbClr val="(?:7030A0|FF0000|2E7D32)"\/>/.test(shapeXml);
+}
+
+function replaceShapeTransform(
+  shapeXml: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): string {
+  return shapeXml
+    .replace(/<a:off\b[^>]*\/>/, `<a:off x="${Math.round(x)}" y="${Math.round(y)}"/>`)
+    .replace(/<a:ext\b[^>]*\/>/, `<a:ext cx="${Math.round(width)}" cy="${Math.round(height)}"/>`);
 }
 
 function pruneUnusedBodySlides(zip: AdmZip, usedFindingCount: number): void {

@@ -18,13 +18,20 @@ import type { QaPlan, RunRequest } from '../src/shared/contracts';
 class FakePage implements AutomationPage {
   readonly calls: string[] = [];
   readonly listeners = new Map<string, ((value: unknown) => void)[]>();
+  readonly boundingBoxes = new Map<string, { x: number; y: number; width: number; height: number }>();
   afterScreenshot?: () => void;
   failClick = false;
   visibleSelectors = new Set<string>();
   textBySelector = new Map<string, string>();
+  currentUrl = 'about:blank';
+
+  url(): string {
+    return this.currentUrl;
+  }
 
   async goto(url: string): Promise<void> {
     this.calls.push(`goto:${url}`);
+    this.currentUrl = url;
   }
 
   async click(selector: string): Promise<void> {
@@ -69,6 +76,10 @@ class FakePage implements AutomationPage {
       },
       click: async () => {
         this.calls.push(`locatorClick:${selector}`);
+      },
+      boundingBox: async () => {
+        this.calls.push(`boundingBox:${selector}`);
+        return this.boundingBoxes.get(selector) ?? null;
       },
     };
   }
@@ -170,6 +181,9 @@ describe('executePlan', () => {
     artifactDirectory = await mkdtemp(path.join(tmpdir(), 'qantra-fail-'));
     const page = new FakePage();
     page.failClick = true;
+    page.boundingBoxes.set('#submit', { x: 120, y: 80, width: 240, height: 48 });
+    page.visibleSelectors.add('nav[aria-label*="breadcrumb" i]');
+    page.textBySelector.set('nav[aria-label*="breadcrumb" i]', '홈 > 결재함');
 
     const result = await executePlan(baseRequest(), planWithActions([{ type: 'click', selector: '#submit', description: '제출 클릭' }]), {
       artifactDirectory,
@@ -182,6 +196,9 @@ describe('executePlan', () => {
       action: 'click',
       status: 'FAIL',
       error: 'button is disabled',
+      pageUrl: 'https://example.com',
+      breadcrumb: '홈 > 결재함',
+      targetBox: { x: 120, y: 80, width: 240, height: 48 },
     });
     expect(result.screenshots.some((screenshot) => screenshot.endsWith('step-2-failure.png'))).toBe(true);
     expect(result.reproductionSteps).toEqual(['1. 대상 URL 이동', '2. 제출 클릭']);

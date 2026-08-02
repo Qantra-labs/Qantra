@@ -18,6 +18,7 @@ import type {
 import { analyzeResult, type ExecutionEvidence } from './analyzer';
 
 export interface AutomationPage {
+  url(): string;
   goto(url: string, options?: { waitUntil?: 'load' | 'domcontentloaded' | 'networkidle'; timeout?: number }): Promise<unknown>;
   click(selector: string): Promise<unknown>;
   fill(selector: string, value: string): Promise<unknown>;
@@ -35,6 +36,7 @@ export interface AutomationLocator {
   isVisible(options?: { timeout?: number }): Promise<boolean>;
   fill(value: string): Promise<unknown>;
   click(): Promise<unknown>;
+  boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null>;
 }
 
 export interface ConsoleLike {
@@ -101,6 +103,13 @@ const SUBMIT_SELECTORS = [
   '[role="button"]:has-text("로그인")',
   '[role="button"]:has-text("Login")',
   '[role="button"]:has-text("Sign in")',
+];
+
+const BREADCRUMB_SELECTORS = [
+  'nav[aria-label*="breadcrumb" i]',
+  '[aria-label*="breadcrumb" i]',
+  '[class*="breadcrumb" i]',
+  '[data-testid*="breadcrumb" i]',
 ];
 
 export async function executePlan(
@@ -185,7 +194,7 @@ export async function collectExecutionEvidence(
 
 async function createPlaywrightSession(): Promise<BrowserSession> {
   const browser: Browser = await chromium.launch({ headless: true });
-  const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 637 } });
   const page: Page = await context.newPage();
 
   return {
@@ -245,6 +254,7 @@ async function executeAction(
   screenshots: string[],
 ): Promise<StepResult> {
   const started = performance.now();
+  let targetBox = await captureActionTarget(page, action);
 
   try {
     switch (action.type) {
@@ -282,15 +292,54 @@ async function executeAction(
           action.name || `step-${stepIndex}`,
           screenshots,
         );
-        return buildStep(stepIndex, action, 'PASS', started, undefined, screenshot);
+        const context = await capturePageContext(page);
+        return buildStep(stepIndex, action, 'PASS', started, undefined, screenshot, context, targetBox);
       }
     }
 
+    targetBox ??= await captureActionTarget(page, action);
     const screenshot = await captureScreenshot(page, artifactDirectory, `step-${stepIndex}`, screenshots);
-    return buildStep(stepIndex, action, 'PASS', started, undefined, screenshot);
+    const context = await capturePageContext(page);
+    return buildStep(stepIndex, action, 'PASS', started, undefined, screenshot, context, targetBox);
   } catch (error) {
-    return buildStep(stepIndex, action, 'FAIL', started, toErrorMessage(error));
+    const context = await capturePageContext(page);
+    return buildStep(stepIndex, action, 'FAIL', started, toErrorMessage(error), undefined, context, targetBox);
   }
+}
+
+async function captureActionTarget(
+  page: AutomationPage,
+  action: QaAction,
+): Promise<{ x: number; y: number; width: number; height: number } | undefined> {
+  const selector = 'selector' in action ? action.selector : undefined;
+  if (!selector) {
+    return undefined;
+  }
+
+  try {
+    return (await page.locator(selector).boundingBox()) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function capturePageContext(page: AutomationPage): Promise<{ pageUrl?: string; breadcrumb?: string }> {
+  const pageUrl = page.url();
+  for (const selector of BREADCRUMB_SELECTORS) {
+    const locator = page.locator(selector);
+    try {
+      if (!(await locator.isVisible({ timeout: 250 }))) {
+        continue;
+      }
+      const breadcrumb = (await locator.textContent({ timeout: 250 }))?.replace(/\s+/g, ' ').trim();
+      if (breadcrumb) {
+        return { pageUrl, breadcrumb };
+      }
+    } catch {
+      // Try the next breadcrumb candidate.
+    }
+  }
+  return { pageUrl };
 }
 
 async function authenticate(page: AutomationPage, request: RunRequest): Promise<void> {
@@ -336,7 +385,7 @@ async function captureScreenshot(
 ): Promise<string | undefined> {
   const filePath = path.join(artifactDirectory, `${sanitizeFileName(name)}.png`);
   try {
-    await page.screenshot({ path: filePath, fullPage: true });
+    await page.screenshot({ path: filePath, fullPage: false });
     screenshots.push(filePath);
     return filePath;
   } catch {
@@ -351,6 +400,8 @@ function buildStep(
   started: number,
   error?: string,
   screenshot?: string,
+  context: { pageUrl?: string; breadcrumb?: string } = {},
+  targetBox?: { x: number; y: number; width: number; height: number },
 ): StepResult {
   return {
     index: stepIndex,
@@ -360,6 +411,9 @@ function buildStep(
     durationMs: Math.max(0, Math.round(performance.now() - started)),
     ...(error ? { error } : {}),
     ...(screenshot ? { screenshot } : {}),
+    ...(context.pageUrl ? { pageUrl: context.pageUrl } : {}),
+    ...(context.breadcrumb ? { breadcrumb: context.breadcrumb } : {}),
+    ...(targetBox ? { targetBox } : {}),
   };
 }
 

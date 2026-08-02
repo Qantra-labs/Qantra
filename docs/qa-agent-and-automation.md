@@ -22,7 +22,7 @@ AI 호출 실패 또는 잘못된 응답은 현재 자동 fallback하지 않고 
 | `scroll` | `y`, `description` | `window.scrollBy(x, y)` 실행 |
 | `assertVisible` | `selector`, `description` | 최대 7초 동안 요소 표시 대기 |
 | `assertText` | `selector`, `text`, `description` | 요소 텍스트 포함 여부 확인 |
-| `screenshot` | `description` | 전체 페이지 PNG 저장 |
+| `screenshot` | `description` | 결과서 이미지 프레임 비율의 현재 viewport PNG 저장 |
 
 `authenticate`는 ID/PW 값을 계획에 포함하지 않는다. 자격증명이 제공되면 planner가 첫 `goto` 다음에 값 없는 액션을 삽입하고 automation 계층이 실행 시점에만 실제 값을 읽는다.
 
@@ -60,11 +60,11 @@ AI 호출 실패 또는 잘못된 응답은 현재 자동 fallback하지 않고 
 ## Playwright 실행
 
 - Chromium headless 모드
-- viewport: `1440 × 1000`
+- viewport: `1440 × 637` (EEM 결과서 이미지 프레임과 같은 약 2.26:1 비율)
 - 페이지 이동: `domcontentloaded`, timeout 30초
 - 일반 assertion timeout: 7초
 - 로그인 후보 selector당 표시 확인 timeout: 1초
-- 각 액션 이후 full-page screenshot 저장
+- 각 액션 이후 현재 viewport screenshot 저장
 - 액션 실패 시 해당 단계는 FAIL로 기록하고 실패 screenshot을 추가로 시도한 뒤 나머지 단계 실행을 중단
 - 브라우저 세션은 성공과 실패 모두 종료
 
@@ -84,6 +84,8 @@ AI 호출 실패 또는 잘못된 응답은 현재 자동 fallback하지 않고 
 ### Screenshot
 
 스크린샷 이름은 파일 시스템에 안전하도록 영문, 숫자, 한글, `.`, `_`, `-` 외 문자를 `-`로 정규화한다. 저장 실패는 액션 자체를 실패시키지 않고 screenshot 경로만 생략한다.
+
+각 단계에는 실행 직후의 URL, 화면에서 찾은 breadcrumb 텍스트, 조작 대상 요소의 viewport 좌표를 함께 기록한다. EEM 결과서는 이 정보를 사용해 상단 경로를 `홈 > ... > [QC 권한 계정]` 형식으로 작성하고 실제 대상 위치에 강조 테두리를 배치한다. breadcrumb 요소가 없으면 URL pathname을 경로로 사용한다.
 
 ## 판정 규칙
 
@@ -115,4 +117,3 @@ AI 호출 실패 또는 잘못된 응답은 현재 자동 fallback하지 않고 
 - `nth-child`와 깊은 CSS 경로는 최후 수단으로 사용한다.
 - assertion은 사용자 목표가 실제로 달성됐음을 증명하는 요소를 대상으로 한다.
 - 삭제, 결제, 발송 등 파괴적 동작은 시나리오에 자동으로 추가하지 않는다.
-

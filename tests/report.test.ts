@@ -91,7 +91,7 @@ describe('report engine', () => {
     expect(output.readAsText('ppt/slides/slide1.xml')).toContain('<a:t>2026.08.02</a:t>');
 
     const firstFindingSlide = output.readAsText('ppt/slides/slide2.xml');
-    expect(firstFindingSlide).toContain('홈 &gt; 로그인 버튼 클릭 --&gt; [QC 권한 계정]');
+    expect(firstFindingSlide).toContain('홈 &gt; login &gt; [QC 권한 계정]');
     expect(firstFindingSlide).toContain('[오류사항]');
     expect(firstFindingSlide).toContain('500 Internal Server Error');
     expect(firstFindingSlide).toContain('[조치사항]');
@@ -114,6 +114,73 @@ describe('report engine', () => {
     expect(output.readAsText('ppt/presentation.xml')).not.toContain('r:id="rId9"');
     expect(output.readAsText('ppt/_rels/presentation.xml.rels')).not.toContain('slides/slide5.xml');
     expect(output.getEntry('ppt/slides/slide5.xml')).toBeNull();
+  });
+
+  it('keeps the page path, positions the target highlight, and uses PASS-specific copy', async () => {
+    const artifactDirectory = await tempDirectory();
+    await writeFile(path.join(artifactDirectory, 'finding.png'), sizedPng(1440, 637));
+    const templatePath = path.join(artifactDirectory, 'eem-template.pptx');
+    createEvidencePptxTemplate(templatePath);
+
+    const failureOutputPath = await writeOfficeReport(
+      createResult({
+        artifactDirectory,
+        id: 'highlight-run',
+        screenshots: ['finding.png'],
+        consoleErrors: [],
+        networkErrors: [],
+        steps: [
+          {
+            index: 1,
+            description: '반려 결재 클릭',
+            action: 'click',
+            status: 'FAIL',
+            durationMs: 100,
+            error: '상세 화면으로 이동하지 않음',
+            screenshot: 'finding.png',
+            pageUrl: 'https://example.test/approval/inbox',
+            breadcrumb: '홈 › 결재함 › 완료/반려',
+            targetBox: { x: 144, y: 64, width: 288, height: 127 },
+          },
+        ],
+      }),
+      templatePath,
+    );
+    const failureSlide = new AdmZip(failureOutputPath).readAsText('ppt/slides/slide2.xml');
+    expect(failureSlide).toContain('홈 &gt; 결재함 &gt; 완료/반려 &gt; [QC 권한 계정]');
+    expect(failureSlide).toContain('<a:off x="137000" y="58000"/>');
+    expect(failureSlide).toContain('<a:ext cx="304000" cy="143000"/>');
+
+    const passOutputPath = await writeOfficeReport(
+      createResult({
+        artifactDirectory,
+        id: 'pass-run',
+        status: 'PASS',
+        severity: 'LOW',
+        screenshots: ['finding.png'],
+        consoleErrors: [],
+        networkErrors: [],
+        steps: [
+          {
+            index: 1,
+            description: '결재함 화면 확인',
+            action: 'assertVisible',
+            status: 'PASS',
+            durationMs: 100,
+            screenshot: 'finding.png',
+            pageUrl: 'https://example.test/approval/inbox',
+            breadcrumb: '홈 > 결재함',
+          },
+        ],
+      }),
+      templatePath,
+    );
+    const passSlide = new AdmZip(passOutputPath).readAsText('ppt/slides/slide2.xml');
+    expect(passSlide).toContain('[테스트 결과]');
+    expect(passSlide).toContain('[확인 내용]');
+    expect(passSlide).not.toContain('[UI/UX 문제]');
+    expect(passSlide).toContain('<a:srgbClr val="2E7D32"/>');
+    expect(passSlide).not.toContain('name="대상 강조"');
   });
 
   it('clones the template body slide when findings exceed the original slide capacity', async () => {
@@ -252,7 +319,7 @@ function drawingText(xml: string): string {
 function normalizeEvidenceShape(shapeXml: string): string {
   return shapeXml
     .replace(/<a:t>[\s\S]*?<\/a:t>/g, '<a:t/>')
-    .replace(/<a:srgbClr val="(?:7030A0|FF0000)"\/>/g, '<a:srgbClr val="ACCENT"/>');
+    .replace(/<a:srgbClr val="(?:7030A0|FF0000|2E7D32)"\/>/g, '<a:srgbClr val="ACCENT"/>');
 }
 
 function createTemplate(filePath: string, entries: Array<[string, string]>): void {
@@ -297,7 +364,7 @@ function createCoverSlideXml(): string {
 }
 
 function createEvidenceSlideXml(slideNumber: number): string {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="제목"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"/><a:t>홈 &gt; 예시 ${slideNumber} --&gt; [QC 권한 계정]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p></p:txBody></p:sp><p:sp><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>EEM</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill></p:pic><p:sp><p:spPr><a:ln><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:rPr><a:t>[UI/UX 문제]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 문제 ${slideNumber}</a:t></a:r></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>[UI/UX 개선]</a:t></a:r></a:p><a:p><a:pPr lvl="1"/><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 개선 ${slideNumber}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="제목"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"/><a:t>홈 &gt; 예시 ${slideNumber} --&gt; [QC 권한 계정]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p></p:txBody></p:sp><p:sp><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>EEM</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="1000" y="2000"/><a:ext cx="1440000" cy="637000"/></a:xfrm></p:spPr></p:pic><p:sp><p:nvSpPr><p:cNvPr id="8" name="대상 강조"/></p:nvSpPr><p:spPr><a:xfrm><a:off x="500000" y="500000"/><a:ext cx="200000" cy="100000"/></a:xfrm><a:ln><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="ko-KR"/></a:p></p:txBody></p:sp><p:sp><p:spPr><a:ln><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:rPr><a:t>[UI/UX 문제]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 문제 ${slideNumber}</a:t></a:r></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>[UI/UX 개선]</a:t></a:r></a:p><a:p><a:pPr lvl="1"/><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 개선 ${slideNumber}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
 }
 
 function tinyPng(): Buffer {
@@ -305,6 +372,13 @@ function tinyPng(): Buffer {
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGOSHzRgAAAAABJRU5ErkJggg==',
     'base64',
   );
+}
+
+function sizedPng(width: number, height: number): Buffer {
+  const image = Buffer.from(tinyPng());
+  image.writeUInt32BE(width, 16);
+  image.writeUInt32BE(height, 20);
+  return image;
 }
 
 async function tempDirectory(): Promise<string> {

@@ -14,7 +14,7 @@ Detailed Korean documentation is available in [`docs/README.md`](./docs/README.m
 - Produce a structured result with severity, actual result, and reproduction steps
 - Accept an optional service account and authenticate without persisting credentials
 - Preserve uploaded `.pptx`, `.docx`, or `.xlsx` templates while replacing Qantra placeholders
-- Recognize the EEM evidence-deck layout and generate finding slides with embedded screenshots and matching accents
+- Recognize the EEM evidence-deck layout and generate finding slides with aspect-correct screenshots, page paths, target highlights, and matching accents
 - Use a secure Electron preload bridge instead of exposing Node.js to the renderer
 
 ## Run locally
@@ -64,7 +64,7 @@ Add any of these tokens to text cells, text boxes, or paragraphs in an Office Op
 | `{{SCREENSHOTS}}` | Screenshot paths |
 | `{{STARTED_AT}}`, `{{FINISHED_AT}}`, `{{DURATION_MS}}` | Timing data |
 
-The original template structure and styling remain intact. For the recognized EEM evidence-deck layout, Qantra updates the cover, embeds actual PNG screenshots, writes one evidence slide per finding, applies purple UI/UX or red error accents, and removes unused example slides. Other Office templates continue to use the placeholder contract above.
+The original template structure and styling remain intact. For the recognized EEM evidence-deck layout, Qantra updates the cover, embeds aspect-correct PNG screenshots, writes the captured page path, positions a highlight around the acted-on element, writes one evidence slide per finding, applies result-specific accents, and removes unused example slides. Other Office templates continue to use the placeholder contract above.
 
 ## Explicit scenario format
 
