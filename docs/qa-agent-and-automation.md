@@ -68,6 +68,44 @@ AI 호출 실패 또는 잘못된 응답은 현재 자동 fallback하지 않고 
 - 액션 실패 시 해당 단계는 FAIL로 기록하고 실패 screenshot을 추가로 시도한 뒤 나머지 단계 실행을 중단
 - 브라우저 세션은 성공과 실패 모두 종료
 
+## 자동 블랙박스 탐색
+
+앱 실행 경로에서는 기본 계획을 완료한 뒤 같은 브라우저 세션에서 자동 탐색을 이어간다. 서비스 계정이 입력된 경우 로그인 후의 화면을 기준으로 한다.
+
+기본 예산:
+
+| 항목 | 값 |
+| --- | --- |
+| 최대 깊이 | 4 |
+| 최대 페이지 수 | 20 |
+| 최대 액션 수 | 50 |
+| 후보별 재시도 | 1 |
+| 최대 실행 시간 | 90초 |
+| 체크포인트 주기 | 3 액션 |
+| 동일 출처 제한 | 활성화 |
+
+자동 탐색은 렌더링된 DOM과 접근성 정보를 기준으로 링크, 버튼, 탭, 메뉴, 입력 요소를 수집한다. 후보는 실행 전에 안전 정책을 통과해야 하며, 다음 동작은 기본적으로 실행하지 않고 발견사항에 `skipped`로 기록한다.
+
+- 외부 출처 이동
+- 삭제, 제거, 초기화, 탈퇴
+- 결제, 구매, 발송, 게시
+- 승인/반려, 초대
+- 로그아웃
+- 계정, 권한, 보안, 비밀번호 변경
+- 파일 업로드/첨부
+- 다운로드/내보내기
+
+“전체 기능 테스트”는 브라우저에서 보이는 UI를 통해 발견 가능하고, 동일 출처 안에서 비파괴적으로 실행 가능한 기능을 의미한다. 비파괴 여부가 불명확하면 실행하지 않고 skip code와 사유를 결과에 남긴다.
+
+탐색 결과는 `explorer-result.v1` 스키마로 결과 JSON에 포함된다. 주요 하위 스키마는 `crawl-state.v1`, `run-checkpoint.v1`, `coverage-summary.v1`, `explorer-progress.v1`이다. 체크포인트에는 URL, DOM fingerprint, frontier snapshot, replay step만 저장하며 ID/PW, cookie, storageState, localStorage, sessionStorage, IndexedDB, auth header/token, browser profile은 저장하지 않는다.
+
+커버리지는 안전하게 실행 가능한 후보를 기준으로 계산한다.
+
+```text
+safeTerminal = executed + failed
+coveragePct = safeExecutable === 0 ? 100 : Math.round((safeTerminal / safeExecutable) * 100)
+```
+
 ## 증거 수집
 
 ### Console
@@ -96,6 +134,7 @@ AI 호출 실패 또는 잘못된 응답은 현재 자동 fallback하지 않고 
 | 치명적 실행 오류 존재 | ERROR |
 | 실패 단계 존재 | FAIL |
 | Console 또는 Network 오류 존재 | FAIL |
+| 자동 탐색 실패 기능 존재 | FAIL |
 | 위 조건 없음 | PASS |
 
 ### Severity

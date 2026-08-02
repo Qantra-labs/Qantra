@@ -13,6 +13,8 @@ Detailed Korean documentation is available in [`docs/README.md`](./docs/README.m
 - Collect browser console errors, failed requests, and HTTP 4xx/5xx responses
 - Produce a structured result with severity, actual result, and reproduction steps
 - Accept an optional service account and authenticate without persisting credentials
+- After login, discover browser-visible same-origin functionality and execute safe black-box checks within bounded budgets
+- Record skipped unsafe controls such as destructive actions, external navigation, logout, account/security changes, uploads, and downloads
 - Preserve uploaded `.pptx`, `.docx`, or `.xlsx` templates while replacing Qantra placeholders
 - Recognize the EEM evidence-deck layout and generate finding slides with aspect-correct screenshots, page paths, target highlights, and matching accents
 - Use a secure Electron preload bridge instead of exposing Node.js to the renderer
@@ -93,6 +95,7 @@ Electron main
    └─ Qantra orchestration
       ├─ planner      natural language / explicit action plan
       ├─ automation   Playwright + evidence capture
+      ├─ explorer     safe same-origin black-box traversal
       ├─ analyzer     result, severity, reproduction
       └─ report       Office Open XML template renderer
 ```
