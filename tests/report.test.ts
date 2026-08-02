@@ -83,17 +83,22 @@ describe('report engine', () => {
     );
     const output = new AdmZip(outputPath);
 
-    expect(output.readAsText('ppt/slides/slide1.xml')).toContain('<a:t>https://example.test/login</a:t>');
-    expect(output.readAsText('ppt/slides/slide1.xml')).toContain('<a:t>로그인 테스트</a:t>');
+    expect(output.readAsText('ppt/slides/slide1.xml')).toContain('<a:t>example.test</a:t>');
+    expect(output.readAsText('ppt/slides/slide1.xml')).toContain('<a:t>테스트 결과서</a:t>');
     expect(output.readAsText('ppt/slides/slide1.xml')).toContain('<a:t>2026.08.02</a:t>');
 
     const firstFindingSlide = output.readAsText('ppt/slides/slide2.xml');
-    expect(firstFindingSlide).toContain('example.test/login &gt; 로그인 버튼 클릭 --&gt; [QC 권한 계정]');
+    expect(firstFindingSlide).toContain('홈 &gt; 로그인 버튼 클릭 --&gt; [QC 권한 계정]');
     expect(firstFindingSlide).toContain('[오류사항]');
     expect(firstFindingSlide).toContain('500 Internal Server Error');
     expect(firstFindingSlide).toContain('[조치사항]');
     expect(firstFindingSlide).toContain('로그인 성공');
     expect(firstFindingSlide).toContain('<a:srgbClr val="FF0000"/>');
+    const renderedEvidenceShape = [...firstFindingSlide.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
+      .map((match) => match[0])
+      .find((shape) => shape.includes('[오류사항]'));
+    expect(renderedEvidenceShape?.match(/<a:p>/g)).toHaveLength(4);
+    expect(renderedEvidenceShape).toContain('<a:pPr lvl="1"/>');
 
     expect(output.getEntry('ppt/media/qantra-screenshot-1.png')).toBeTruthy();
     expect(output.readAsText('ppt/slides/_rels/slide2.xml.rels')).toContain(
@@ -126,13 +131,46 @@ describe('report engine', () => {
       throw error;
     }
 
+    const source = new AdmZip(realTemplatePath);
     const output = new AdmZip(outputPath);
-    expect(output.readAsText('ppt/slides/slide1.xml')).toContain('https://example.test/login');
-    expect(output.readAsText('ppt/slides/slide2.xml')).toContain('[오류사항]');
+    expect(output.readAsText('ppt/slides/slide1.xml')).toContain('example.test');
+    expect(output.readAsText('ppt/slides/slide1.xml')).toContain('테스트 결과서');
+    const sourceSlide = source.readAsText('ppt/slides/slide2.xml');
+    const outputSlide = output.readAsText('ppt/slides/slide2.xml');
+    expect(outputSlide).toContain('[오류사항]');
+    expect(normalizeEvidenceShape(findEvidenceShape(outputSlide))).toBe(
+      normalizeEvidenceShape(findEvidenceShape(sourceSlide)),
+    );
+    expect(outputSlide.match(/<p:pic>[\s\S]*?<\/p:pic>/)?.[0]).toBe(
+      sourceSlide.match(/<p:pic>[\s\S]*?<\/p:pic>/)?.[0],
+    );
     expect(output.getEntry('ppt/media/qantra-screenshot-1.png')).toBeTruthy();
     expect(output.readAsText('ppt/_rels/presentation.xml.rels')).not.toContain('slides/slide12.xml');
   });
 });
+
+function findEvidenceShape(slideXml: string): string {
+  return (
+    [...slideXml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
+      .map((match) => match[0])
+      .find((shape) => drawingText(shape).includes('[UI/UX 문제]') || drawingText(shape).includes('[오류사항]')) ?? ''
+  );
+}
+
+function drawingText(xml: string): string {
+  return [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)]
+    .map((match) => match[1] ?? '')
+    .join('')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&amp;', '&');
+}
+
+function normalizeEvidenceShape(shapeXml: string): string {
+  return shapeXml
+    .replace(/<a:t>[\s\S]*?<\/a:t>/g, '<a:t/>')
+    .replace(/<a:srgbClr val="(?:7030A0|FF0000)"\/>/g, '<a:srgbClr val="ACCENT"/>');
+}
 
 function createTemplate(filePath: string, entries: Array<[string, string]>): void {
   const zip = new AdmZip();
@@ -176,7 +214,7 @@ function createCoverSlideXml(): string {
 }
 
 function createEvidenceSlideXml(slideNumber: number): string {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="제목"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"/><a:t>홈 &gt; 예시 ${slideNumber} --&gt; [QC 권한 계정]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p></p:txBody></p:sp><p:sp><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>EEM</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill></p:pic><p:sp><p:spPr><a:ln><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:rPr><a:t>[UI/UX 문제]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 문제 ${slideNumber}</a:t></a:r></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>[UI/UX 개선]</a:t></a:r></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 개선 ${slideNumber}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="제목"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"/><a:t>홈 &gt; 예시 ${slideNumber} --&gt; [QC 권한 계정]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p></p:txBody></p:sp><p:sp><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>EEM</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill></p:pic><p:sp><p:spPr><a:ln><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:rPr><a:t>[UI/UX 문제]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 문제 ${slideNumber}</a:t></a:r></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>[UI/UX 개선]</a:t></a:r></a:p><a:p><a:pPr lvl="1"/><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 개선 ${slideNumber}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
 }
 
 function tinyPng(): Buffer {

@@ -204,11 +204,14 @@ function updateCoverSlide(zip: AdmZip, result: QaTestResult): void {
     return;
   }
 
-  const coverValues = [result.url, result.title, formatPptxDate(result.startedAt)];
-  let valueIndex = 0;
+  const coverValues = new Map<number, string>([
+    [0, formatPptxTarget(result.url)],
+    [2, formatPptxDate(result.startedAt)],
+  ]);
+  let textIndex = 0;
   const rendered = slideXml.replace(/<a:t>[\s\S]*?<\/a:t>/g, (match) => {
-    const value = coverValues[valueIndex];
-    valueIndex += 1;
+    const value = coverValues.get(textIndex);
+    textIndex += 1;
     return value === undefined ? match : `<a:t>${escapeXml(value)}</a:t>`;
   });
   zip.updateFile(slideName, Buffer.from(rendered, 'utf8'));
@@ -259,15 +262,13 @@ function buildPptxFindings(result: QaTestResult): PptxFinding[] {
 }
 
 function buildFindingTitle(result: QaTestResult, section: string): string {
-  const urlPath = safeDisplayPath(result.url);
-  const prefix = urlPath ? `${urlPath} ` : '';
-  return `${prefix}> ${section} --> [QC 권한 계정]`;
+  return `홈 > ${section || formatPptxTarget(result.url)} --> [QC 권한 계정]`;
 }
 
-function safeDisplayPath(url: string): string {
+function formatPptxTarget(url: string): string {
   try {
     const parsed = new URL(url);
-    return parsed.pathname === '/' ? parsed.hostname : `${parsed.hostname}${parsed.pathname}`;
+    return parsed.hostname || url;
   } catch {
     return url;
   }
@@ -278,11 +279,10 @@ function replaceTitleShapeText(slideXml: string, title: string): string {
 }
 
 function replaceEvidenceShapeText(slideXml: string, finding: PptxFinding): string {
-  const marker = finding.kind === 'uiux' ? '[UI/UX 문제]' : '[오류사항]';
   const replacement =
     finding.kind === 'uiux'
-      ? `[UI/UX 문제]\n- ${finding.problem}\n\n[UI/UX 개선]\n- ${finding.action}`
-      : `[오류사항]\n- ${finding.problem}\n\n[조치사항]\n- ${finding.action}`;
+      ? `[UI/UX 문제]\n- ${finding.problem}\n[UI/UX 개선]\n- ${finding.action}`
+      : `[오류사항]\n- ${finding.problem}\n[조치사항]\n- ${finding.action}`;
 
   const shapePattern = /<p:sp>[\s\S]*?<\/p:sp>/g;
   return slideXml.replace(shapePattern, (shapeXml) => {
@@ -290,7 +290,7 @@ function replaceEvidenceShapeText(slideXml: string, finding: PptxFinding): strin
     if (!shapeText.includes('[UI/UX 문제]') && !shapeText.includes('[오류사항]')) {
       return shapeXml;
     }
-    return replaceShapeText(shapeXml, replacement, marker);
+    return replaceShapeText(shapeXml, replacement);
   });
 }
 
@@ -305,37 +305,41 @@ function replaceFirstShapeWithText(slideXml: string, shapeMatcher: RegExp, text:
   });
 }
 
-function replaceShapeText(shapeXml: string, text: string, preferredStyleText?: string): string {
+function replaceShapeText(shapeXml: string, text: string): string {
   const textBodyMatch = shapeXml.match(/<p:txBody>[\s\S]*?<\/p:txBody>/);
   if (!textBodyMatch) {
     return shapeXml;
   }
 
   const textBody = textBodyMatch[0];
-  const firstParagraph = textBody.match(/<a:p>[\s\S]*?<\/a:p>/)?.[0];
-  const firstRunProperties = selectRunProperties(textBody, preferredStyleText);
-  const paragraphs = text.split('\n').map((line) => buildParagraph(line, firstParagraph, firstRunProperties)).join('');
-  const renderedBody = textBody.replace(/<a:p>[\s\S]*?<\/a:p>/g, '').replace('</p:txBody>', `${paragraphs}</p:txBody>`);
+  const templateParagraphs = [...textBody.matchAll(/<a:p>[\s\S]*?<\/a:p>/g)].map((match) => match[0]);
+  if (templateParagraphs.length === 0) {
+    return shapeXml;
+  }
+
+  const lines = text.split('\n');
+  const renderedParagraphs = lines.map((line, index) => {
+    const template = templateParagraphs[Math.min(index, templateParagraphs.length - 1)] ?? templateParagraphs[0]!;
+    return replaceParagraphText(template, line);
+  });
+  let paragraphIndex = 0;
+  let renderedBody = textBody.replace(/<a:p>[\s\S]*?<\/a:p>/g, () => renderedParagraphs[paragraphIndex++] ?? '');
+  if (renderedParagraphs.length > templateParagraphs.length) {
+    const overflow = renderedParagraphs.slice(templateParagraphs.length).join('');
+    renderedBody = renderedBody.replace('</p:txBody>', `${overflow}</p:txBody>`);
+  }
   return shapeXml.replace(textBody, renderedBody);
 }
 
-function selectRunProperties(textBody: string, preferredStyleText?: string): string {
-  if (preferredStyleText) {
-    const preferred = textBody.match(
-      new RegExp(`<a:rPr\\b[^>]*>[\\s\\S]*?<\\/a:rPr>\\s*<a:t>${escapeRegExp(preferredStyleText)}<\\/a:t>`),
-    );
-    if (preferred) {
-      return preferred[0].replace(/\s*<a:t>[\s\S]*$/u, '');
+function replaceParagraphText(paragraphXml: string, text: string): string {
+  let replaced = false;
+  return paragraphXml.replace(/<a:t>[\s\S]*?<\/a:t>/g, () => {
+    if (replaced) {
+      return '<a:t></a:t>';
     }
-  }
-  return textBody.match(/<a:rPr\b[^>]*(?:\/>|>[\s\S]*?<\/a:rPr>)/)?.[0] ?? '<a:rPr lang="ko-KR"/>';
-}
-
-function buildParagraph(text: string, paragraphTemplate: string | undefined, runProperties: string): string {
-  const escapedText = escapeXml(text);
-  const paragraphProperties = paragraphTemplate?.match(/<a:pPr\b[^>]*(?:\/>|>[\s\S]*?<\/a:pPr>)/)?.[0] ?? '';
-  const endProperties = paragraphTemplate?.match(/<a:endParaRPr\b[^>]*(?:\/>|>[\s\S]*?<\/a:endParaRPr>)/)?.[0] ?? '';
-  return `<a:p>${paragraphProperties}<a:r>${runProperties}<a:t>${escapedText}</a:t></a:r>${endProperties}</a:p>`;
+    replaced = true;
+    return `<a:t>${escapeXml(text)}</a:t>`;
+  });
 }
 
 function applyFindingAccent(slideXml: string, kind: PptxFindingKind): string {
