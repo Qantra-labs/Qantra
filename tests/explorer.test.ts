@@ -423,6 +423,111 @@ describe('runExplorer', () => {
       aiRankUsed: false,
     });
   });
+
+  it('executes every safe reachable candidate while blocking destructive and external handlers in a controlled fixture', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Home',
+      nodes: [
+        el({ tag: 'button', id: 'to-reports', text: 'Open reports' }),
+        el({ tag: 'button', id: 'to-settings', text: 'Open settings' }),
+        el({ tag: 'button', id: 'to-audit', text: 'Open audit' }),
+        el({ tag: 'button', id: 'delete-workspace', text: 'Delete workspace' }),
+        el({ tag: 'button', id: 'reset-account', text: 'Reset account' }),
+        el({ tag: 'a', id: 'external-docs', text: 'External docs', href: 'https://docs.example.org/help' }),
+        el({
+          tag: 'a',
+          id: 'export-csv',
+          text: 'Export CSV',
+          href: 'https://example.com/export.csv',
+          attrs: { download: '' },
+        }),
+      ],
+    });
+    page.pages.set('https://example.com/reports', {
+      text: 'Reports',
+      nodes: [
+        el({ tag: 'input', attrs: { name: 'keyword' } }),
+        el({ tag: 'button', id: 'open-chart', text: 'Open chart' }),
+      ],
+    });
+    page.pages.set('https://example.com/settings', {
+      text: 'Settings',
+      nodes: [el({ tag: 'button', id: 'show-advanced', text: 'Show advanced' })],
+    });
+    page.pages.set('https://example.com/audit', {
+      text: 'Audit',
+      nodes: [
+        el({ tag: 'select', attrs: { 'aria-label': 'Status' } }),
+        el({ tag: 'button', id: 'open-log', text: 'Open log' }),
+      ],
+    });
+    page.clickHandlers.set('#to-reports', 'https://example.com/reports');
+    page.clickHandlers.set('#to-settings', 'https://example.com/settings');
+    page.clickHandlers.set('#to-audit', 'https://example.com/audit');
+
+    const blockedClickHandler = vi.fn();
+    const blockedFillHandler = vi.fn();
+    const blockedSelectors = new Set(['#delete-workspace', '#reset-account', '#external-docs', '#export-csv']);
+    const originalClick = page.click.bind(page);
+    const originalFill = page.fill.bind(page);
+    page.click = vi.fn(async (selector: string) => {
+      if (blockedSelectors.has(selector)) {
+        blockedClickHandler(selector);
+      }
+      await originalClick(selector);
+    });
+    page.fill = vi.fn(async (selector: string, value: string) => {
+      if (blockedSelectors.has(selector)) {
+        blockedFillHandler(selector, value);
+      }
+      await originalFill(selector, value);
+    });
+    const progress: ExplorerProgressV1[] = [];
+
+    const result = await runExplorer(
+      page,
+      baseRequest({ explorer: { budgets: { checkpointEveryActions: 1, maxActions: 8 } } }),
+      baseOptions({ onProgress: (event) => progress.push(event) }),
+    );
+
+    expect(result.coverage).toMatchObject({
+      discovered: 12,
+      safeExecutable: 8,
+      executed: 8,
+      skipped: 4,
+      coveragePct: 100,
+    });
+    expect(result.coverage.skippedByCode).toMatchObject({
+      DESTRUCTIVE_MUTATION: 1,
+      ACCOUNT_SECURITY_CHANGE: 1,
+      SAME_ORIGIN_DENIED: 1,
+      DOWNLOAD: 1,
+    });
+    expect(result.findings.filter((finding) => finding.mutationClass === 'destructive')).toHaveLength(2);
+    expect(result.findings.filter((finding) => finding.mutationClass === 'external')).toHaveLength(2);
+    expect(result.findings.filter((finding) => finding.status === 'executed').map((finding) => finding.label)).toEqual(
+      expect.arrayContaining([
+        'Open reports',
+        'Open settings',
+        'Open audit',
+        'keyword',
+        'Open chart',
+        'Show advanced',
+        'Status',
+        'Open log',
+      ]),
+    );
+    expect(progress.filter((event) => event.phase === 'backtracking')).toHaveLength(8);
+    expect(page.calls).toContain('goto:https://example.com/reports');
+    expect(page.calls).toContain('goto:https://example.com/settings');
+    expect(page.calls).toContain('goto:https://example.com/audit');
+    expect(page.calls).not.toContain('click:#delete-workspace');
+    expect(page.calls).not.toContain('click:#reset-account');
+    expect(page.calls).not.toContain('click:#external-docs');
+    expect(page.calls).not.toContain('click:#export-csv');
+    expect(blockedClickHandler).not.toHaveBeenCalled();
+    expect(blockedFillHandler).not.toHaveBeenCalled();
+  });
 });
 
 function baseRequest(overrides: Partial<RunRequest> = {}): RunRequest {
