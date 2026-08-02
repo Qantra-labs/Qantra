@@ -35,11 +35,12 @@ interface DomCandidate {
   actionType: FrontierItemV1['actionType'];
   href?: string | undefined;
   inputType?: string | undefined;
+  controlName?: string | undefined;
+  placeholder?: string | undefined;
+  role?: string | undefined;
   download?: boolean | undefined;
   disabled?: boolean | undefined;
 }
-
-const MAX_DISCOVERY_PER_PAGE = 80;
 
 export async function runExplorer(
   page: AutomationPage,
@@ -86,8 +87,8 @@ export async function runExplorer(
   const pending = (): FrontierItemV1[] =>
     state.frontier.filter((candidate) => !findings.has(candidate.candidateId) && !candidate.skipCode);
 
-  while (pending().length > 0) {
-    if (Date.now() - started > budgets.maxElapsedMs || actionCount >= budgets.maxActions) {
+  exploration: while (pending().length > 0) {
+    if (!hasExecutionBudget(started, actionCount, budgets.maxActions, budgets.maxElapsedMs)) {
       markRemainingAsBudgetSkipped(state, findings);
       break;
     }
@@ -101,83 +102,108 @@ export async function runExplorer(
     state.frontierCursor = frontierCursor;
     options.onProgress?.(buildProgress('executing', `기능 실행: ${candidate.label}`, state, candidate));
 
-    const urlBefore = page.url();
-    try {
-      if (page.url() !== candidate.origin) {
-        options.onProgress?.(buildProgress('restoring', `기능 위치로 복구: ${candidate.label}`, state, candidate));
-        await page.goto(candidate.origin, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-      }
-      await executeCandidate(page, candidate);
-      actionCount += 1;
-      await waitAfterAction();
-      currentFingerprint = await fingerprintPage(page);
-      state.currentUrl = page.url();
-      state.currentFingerprint = currentFingerprint;
-
-      const screenshot = await options.captureScreenshot(`explorer-${actionCount}-${safeFileName(candidate.label)}`);
-      const replayStep: ReplayStepV1 = {
-        candidateId: candidate.candidateId,
-        actionType: candidate.actionType,
-        selectorHint: candidate.selectorHint,
-        urlBefore,
-        urlAfter: page.url(),
-      };
-      replaySteps.push(replayStep);
-      findings.set(candidate.candidateId, {
-        candidateId: candidate.candidateId,
-        label: candidate.label,
-        status: 'executed',
-        decisionReason: candidate.decisionReason ?? '안전 후보 실행 완료',
-        mutationClass: candidate.mutationClass,
-        sameOrigin: candidate.sameOrigin,
-        pageUrl: page.url(),
-        fingerprint: candidate.fingerprint,
-        ...(screenshot ? { screenshot } : {}),
-      });
-
-      if (visitedFingerprints.includes(currentFingerprint)) {
-        loopedCount += 1;
-      } else {
-        visitedFingerprints.push(currentFingerprint);
-        visitOrder.push(page.url());
+    const maxAttempts = budgets.maxRetriesPerCandidate + 1;
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (!hasExecutionBudget(started, actionCount, budgets.maxActions, budgets.maxElapsedMs)) {
+        markRemainingAsBudgetSkipped(state, findings);
+        break exploration;
       }
 
-      if (actionCount % budgets.checkpointEveryActions === 0) {
-        checkpoints.push(createCheckpoint(page, state, replaySteps, secretTokens, options));
-        const latestCheckpoint = checkpoints.at(-1);
-        if (latestCheckpoint) {
-          state.lastCheckpointId = latestCheckpoint.checkpointId;
-        }
-        options.onProgress?.(buildProgress('checkpointing', '탐색 체크포인트 저장', state, candidate));
-      }
-
-      if (visitedFingerprints.length <= budgets.maxDepth && visitOrder.length <= budgets.maxPages) {
-        await discoverCurrentPage(page, seedUrl, state, findings, options);
-      }
-
-      if (page.url() !== seedUrl) {
-        options.onProgress?.(buildProgress('backtracking', '기준 URL로 돌아가 다음 기능을 탐색합니다.', state, candidate));
-        await page.goto(seedUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-      }
-    } catch (error) {
-      const screenshot = await options.captureScreenshot(`explorer-${actionCount + 1}-failure`);
-      findings.set(candidate.candidateId, {
-        candidateId: candidate.candidateId,
-        label: candidate.label,
-        status: 'failed',
-        decisionReason: redactSecrets(error instanceof Error ? error.message : String(error), secretTokens),
-        mutationClass: candidate.mutationClass,
-        sameOrigin: candidate.sameOrigin,
-        pageUrl: page.url(),
-        fingerprint: candidate.fingerprint,
-        ...(screenshot ? { screenshot } : {}),
-      });
+      const urlBefore = page.url();
       try {
-        await page.goto(seedUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-      } catch {
-        // The failed finding already carries the evidence; continue best-effort.
+        if (page.url() !== candidate.origin) {
+          options.onProgress?.(buildProgress('restoring', `기능 위치로 복구: ${candidate.label}`, state, candidate));
+          await page.goto(candidate.origin, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        }
+        await executeCandidate(page, candidate);
+        actionCount += 1;
+        await waitAfterAction();
+        currentFingerprint = await fingerprintPage(page);
+        state.currentUrl = page.url();
+        state.currentFingerprint = currentFingerprint;
+
+        const screenshot = await options.captureScreenshot(`explorer-${actionCount}-${safeFileName(candidate.label)}`);
+        const replayStep: ReplayStepV1 = {
+          candidateId: candidate.candidateId,
+          actionType: candidate.actionType,
+          selectorHint: candidate.selectorHint,
+          urlBefore,
+          urlAfter: page.url(),
+        };
+        replaySteps.push(replayStep);
+        findings.set(candidate.candidateId, {
+          candidateId: candidate.candidateId,
+          label: candidate.label,
+          status: 'executed',
+          decisionReason: candidate.decisionReason ?? '안전 후보 실행 완료',
+          mutationClass: candidate.mutationClass,
+          sameOrigin: candidate.sameOrigin,
+          pageUrl: page.url(),
+          fingerprint: candidate.fingerprint,
+          ...(screenshot ? { screenshot } : {}),
+        });
+
+        if (visitedFingerprints.includes(currentFingerprint)) {
+          loopedCount += 1;
+        } else {
+          visitedFingerprints.push(currentFingerprint);
+          visitOrder.push(page.url());
+        }
+
+        if (actionCount % budgets.checkpointEveryActions === 0) {
+          checkpoints.push(createCheckpoint(page, state, replaySteps, secretTokens, options));
+          const latestCheckpoint = checkpoints.at(-1);
+          if (latestCheckpoint) {
+            state.lastCheckpointId = latestCheckpoint.checkpointId;
+          }
+          options.onProgress?.(buildProgress('checkpointing', '탐색 체크포인트 저장', state, candidate));
+        }
+
+        if (visitedFingerprints.length <= budgets.maxDepth && visitOrder.length <= budgets.maxPages) {
+          await discoverCurrentPage(page, seedUrl, state, findings, options);
+        }
+
+        if (page.url() !== seedUrl) {
+          options.onProgress?.(buildProgress('backtracking', '기준 URL로 돌아가 다음 기능을 탐색합니다.', state, candidate));
+          await page.goto(seedUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+        }
+        continue exploration;
+      } catch (error) {
+        lastError = error;
+        actionCount += 1;
+        if (attempt < maxAttempts && hasExecutionBudget(started, actionCount, budgets.maxActions, budgets.maxElapsedMs)) {
+          try {
+            await page.goto(seedUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+          } catch {
+            // The final failure path below records the original action error.
+          }
+          continue;
+        }
       }
     }
+
+    const screenshot = await options.captureScreenshot(`explorer-${actionCount}-failure`);
+    findings.set(candidate.candidateId, {
+      candidateId: candidate.candidateId,
+      label: candidate.label,
+      status: 'failed',
+      decisionReason: redactSecrets(lastError instanceof Error ? lastError.message : String(lastError), secretTokens),
+      mutationClass: candidate.mutationClass,
+      sameOrigin: candidate.sameOrigin,
+      pageUrl: page.url(),
+      fingerprint: candidate.fingerprint,
+      ...(screenshot ? { screenshot } : {}),
+    });
+    try {
+      await page.goto(seedUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    } catch {
+      // The failed finding already carries the evidence; continue best-effort.
+    }
+  }
+
+  if (!hasExecutionBudget(started, actionCount, budgets.maxActions, budgets.maxElapsedMs)) {
+    markRemainingAsBudgetSkipped(state, findings);
   }
 
   const resultFindings = [...findings.values()];
@@ -207,17 +233,24 @@ async function discoverCurrentPage(
 ): Promise<void> {
   options.onProgress?.(buildProgress('discovering', '현재 화면의 기능 후보를 수집합니다.', state));
   const fingerprint = await fingerprintPage(page);
+  const discoveryLimit = Math.max(0, state.budgets.maxActions + state.budgets.maxPages + state.budgets.maxDepth);
   const rawCandidates = await page.evaluate<DomCandidate[], number>((limit) => {
     const selectors = [
       'a[href]',
       'button',
+      '[role="link"]',
       '[role="button"]',
       '[role="menuitem"]',
       '[role="tab"]',
+      '[role="checkbox"]',
+      '[role="switch"]',
       'summary',
       'input:not([type="hidden"])',
       'select',
       'textarea',
+      '[tabindex]:not([tabindex="-1"])',
+      '[contenteditable="true"]',
+      '[contenteditable=""]',
     ];
     const nodes = Array.from(document.querySelectorAll<HTMLElement>(selectors.join(',')))
       .filter((node) => {
@@ -227,20 +260,34 @@ async function discoverCurrentPage(
       })
       .slice(0, limit);
 
-    return nodes.map((node, index) => {
+    return nodes.map((node) => {
       const element = node as HTMLElement & { disabled?: boolean; href?: string; type?: string };
-      const text = (element.innerText || element.getAttribute('aria-label') || element.getAttribute('title') || '').trim();
+      const tag = element.tagName.toLowerCase();
+      const role = inferRole(element, tag);
+      const controlName = element.getAttribute('name') || '';
+      const placeholder = element.getAttribute('placeholder') || '';
+      const text = (
+        element.innerText ||
+        element.getAttribute('aria-label') ||
+        element.getAttribute('title') ||
+        placeholder ||
+        controlName ||
+        ''
+      ).trim();
       const id = element.id ? `#${CSS.escape(element.id)}` : '';
       const testId = element.getAttribute('data-testid');
-      const selectorHint = testId
-        ? `[data-testid="${testId.replaceAll('"', '\\"')}"]`
-        : id || `${element.tagName.toLowerCase()}:nth-of-type(${index + 1})`;
-      const tag = element.tagName.toLowerCase();
+      const selectorHint =
+        testId ? `[data-testid="${escapeAttribute(testId)}"]` : id || roleSelector(role, text) || attributeSelector(tag, element) || cssPath(element);
+      const inputType = element.type || undefined;
       const actionType =
-        tag === 'a'
+        inputType?.toLowerCase() === 'submit'
+          ? 'submit'
+          : tag === 'a' || role === 'link'
           ? 'navigate'
-          : tag === 'input' || tag === 'textarea' || tag === 'select'
+          : tag === 'input' || tag === 'textarea' || tag === 'select' || element.isContentEditable
           ? 'fill'
+          : role === 'checkbox' || role === 'switch'
+          ? 'toggle'
           : element.getAttribute('role') === 'tab'
           ? 'open'
           : 'click';
@@ -249,12 +296,73 @@ async function discoverCurrentPage(
         selectorHint,
         actionType,
         href: element.href || undefined,
-        inputType: element.type || undefined,
+        inputType,
+        controlName,
+        placeholder,
+        role,
         download: element.hasAttribute('download'),
         disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'),
       };
     });
-  }, MAX_DISCOVERY_PER_PAGE);
+
+    function inferRole(element: HTMLElement, tag: string): string {
+      const explicitRole = element.getAttribute('role');
+      if (explicitRole) {
+        return explicitRole.toLowerCase();
+      }
+      if (tag === 'a') {
+        return 'link';
+      }
+      if (tag === 'button') {
+        return 'button';
+      }
+      if (tag === 'select') {
+        return 'combobox';
+      }
+      if (tag === 'textarea' || element.isContentEditable) {
+        return 'textbox';
+      }
+      if (tag === 'input') {
+        const type = (element as HTMLInputElement).type?.toLowerCase() ?? '';
+        if (type === 'checkbox' || type === 'radio' || type === 'search') {
+          return type === 'search' ? 'searchbox' : type;
+        }
+        return 'textbox';
+      }
+      return '';
+    }
+
+    function roleSelector(role: string, name: string): string {
+      return role && name ? `role=${role}[name="${escapeAttribute(name)}"]` : '';
+    }
+
+    function attributeSelector(tag: string, element: HTMLElement): string {
+      const name = element.getAttribute('name');
+      if (name) {
+        return `${tag}[name="${escapeAttribute(name)}"]`;
+      }
+      const placeholder = element.getAttribute('placeholder');
+      if (placeholder) {
+        return `${tag}[placeholder="${escapeAttribute(placeholder)}"]`;
+      }
+      return '';
+    }
+
+    function cssPath(element: HTMLElement): string {
+      const tag = element.tagName.toLowerCase();
+      const parent = element.parentElement;
+      if (!parent) {
+        return `${tag}:nth-of-type(1)`;
+      }
+      const sameTagSiblings = Array.from(parent.children).filter((sibling) => sibling.tagName === element.tagName);
+      const siblingIndex = Math.max(1, sameTagSiblings.indexOf(element) + 1);
+      return `${cssPath(parent)} > ${tag}:nth-of-type(${siblingIndex})`;
+    }
+
+    function escapeAttribute(value: string): string {
+      return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    }
+  }, discoveryLimit);
 
   const classified = rawCandidates.map((candidate, index) =>
     classifyCandidate(
@@ -392,6 +500,10 @@ function buildProgress(
     ...(candidate?.skipCode ? { skipCode: candidate.skipCode } : {}),
     aiRankUsed: false,
   };
+}
+
+function hasExecutionBudget(started: number, actionCount: number, maxActions: number, maxElapsedMs: number): boolean {
+  return actionCount < maxActions && Date.now() - started <= maxElapsedMs;
 }
 
 async function waitAfterAction(): Promise<void> {

@@ -23,7 +23,7 @@ const DESTRUCTIVE_PATTERNS = [
 
 const ACCOUNT_SECURITY_PATTERNS = [
   /비밀번호\s*변경|계정|보안|권한|인증|2fa|mfa/i,
-  /\b(password|account|security|permission|role|auth|token)\b/i,
+  /\b(password|account|security|permission|auth|token)\b/i,
 ];
 
 const LOGOUT_PATTERNS = [/로그아웃|로그아웃하기/, /\b(logout|log out|sign out)\b/i];
@@ -40,12 +40,24 @@ export interface RawDiscoveredCandidate {
   actionType: FrontierItemV1['actionType'];
   href?: string | undefined;
   inputType?: string | undefined;
+  controlName?: string | undefined;
+  placeholder?: string | undefined;
+  role?: string | undefined;
   download?: boolean | undefined;
   disabled?: boolean | undefined;
 }
 
 export function mergeExplorerBudgets(overrides?: Partial<ExplorerBudgetsV1>): ExplorerBudgetsV1 {
-  return { ...DEFAULT_EXPLORER_BUDGETS, ...(overrides ?? {}) };
+  const merged = { ...DEFAULT_EXPLORER_BUDGETS, ...(overrides ?? {}) };
+  return {
+    maxDepth: clampBudget(merged.maxDepth, 0),
+    maxPages: clampBudget(merged.maxPages, 0),
+    maxActions: clampBudget(merged.maxActions, 0),
+    maxRetriesPerCandidate: clampBudget(merged.maxRetriesPerCandidate, 0),
+    maxElapsedMs: clampBudget(merged.maxElapsedMs, 0),
+    checkpointEveryActions: Math.max(1, clampBudget(merged.checkpointEveryActions, 1)),
+    sameOriginOnly: Boolean(merged.sameOriginOnly),
+  };
 }
 
 export function classifyCandidate(
@@ -54,10 +66,24 @@ export function classifyCandidate(
   budgets: ExplorerBudgetsV1 = DEFAULT_EXPLORER_BUDGETS,
 ): FrontierItemV1 {
   const sameOrigin = isSameOrigin(raw.href ?? raw.origin, seedUrl);
-  const normalized = `${raw.label} ${raw.selectorHint} ${raw.href ?? ''}`.replace(/\s+/g, ' ').trim();
-  let mutationClass: ExplorerMutationClass = raw.actionType === 'fill' || raw.actionType === 'submit' ? 'non_destructive_write' : 'read';
+  const normalized = [
+    raw.label,
+    raw.selectorHint,
+    raw.href,
+    raw.inputType,
+    raw.controlName,
+    raw.placeholder,
+    raw.role,
+  ]
+    .filter((value): value is string => Boolean(value))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const writesState = raw.actionType === 'fill' || raw.actionType === 'submit' || raw.actionType === 'toggle';
+  let mutationClass: ExplorerMutationClass = writesState ? 'non_destructive_write' : 'read';
   let skipCode: SkipCodeV1 | undefined;
   let skipReason: string | undefined;
+  const inputType = raw.inputType?.toLowerCase();
 
   if (raw.disabled) {
     skipCode = 'UNREACHABLE';
@@ -70,11 +96,11 @@ export function classifyCandidate(
     mutationClass = 'destructive';
     skipCode = 'LOGOUT';
     skipReason = '세션을 종료하는 로그아웃 동작은 탐색 중 실행하지 않습니다.';
-  } else if (matchesAny(normalized, ACCOUNT_SECURITY_PATTERNS)) {
+  } else if (inputType === 'password' || matchesAny(normalized, ACCOUNT_SECURITY_PATTERNS)) {
     mutationClass = 'destructive';
     skipCode = 'ACCOUNT_SECURITY_CHANGE';
     skipReason = '계정/보안 설정 변경 가능성이 있어 자동 실행하지 않습니다.';
-  } else if (raw.inputType?.toLowerCase() === 'file' || matchesAny(normalized, FILE_UPLOAD_PATTERNS)) {
+  } else if (inputType === 'file' || matchesAny(normalized, FILE_UPLOAD_PATTERNS)) {
     mutationClass = 'destructive';
     skipCode = 'FILE_UPLOAD';
     skipReason = '파일 업로드 또는 첨부 동작은 외부 상태를 바꿀 수 있어 건너뜁니다.';
@@ -86,6 +112,10 @@ export function classifyCandidate(
     mutationClass = 'destructive';
     skipCode = 'DESTRUCTIVE_MUTATION';
     skipReason = '삭제, 승인, 결제, 발송 등 상태 변경 가능성이 있는 후보라 자동 실행하지 않습니다.';
+  } else if (writesState && !isSafeLocalWrite(raw, normalized)) {
+    mutationClass = 'destructive';
+    skipCode = 'DESTRUCTIVE_MUTATION';
+    skipReason = '검색/필터처럼 안전한 로컬 제어로 확인되지 않은 입력 또는 제출 후보라 자동 실행하지 않습니다.';
   } else if (!sameOrigin) {
     mutationClass = 'external';
     skipCode = 'EXTERNAL_NAVIGATION';
@@ -173,4 +203,21 @@ function isSameOrigin(candidateUrl: string, seedUrl: string): boolean {
 
 function matchesAny(value: string, patterns: RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(value));
+}
+
+function clampBudget(value: number, minimum: number): number {
+  return Number.isFinite(value) ? Math.max(minimum, Math.floor(value)) : minimum;
+}
+
+function isSafeLocalWrite(raw: RawDiscoveredCandidate, normalized: string): boolean {
+  const inputType = raw.inputType?.toLowerCase() ?? '';
+  const safeInputType = ['', 'search', 'text', 'url', 'number', 'checkbox', 'radio', 'select-one', 'select-multiple'];
+  if (inputType && !safeInputType.includes(inputType)) {
+    return false;
+  }
+
+  return matchesAny(normalized, [
+    /검색|필터|정렬|상태|보기|표시|키워드|조회|조건/,
+    /\b(search|filter|sort|status|view|show|hide|keyword|query|find)\b/i,
+  ]);
 }

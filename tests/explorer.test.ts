@@ -1,0 +1,461 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { AutomationLocator, AutomationPage } from '../src/core/automation';
+import { runExplorer } from '../src/core/explorer';
+import { DEFAULT_EXPLORER_BUDGETS } from '../src/core/explorer-policy';
+import type { ExplorerProgressV1, RunRequest } from '../src/shared/contracts';
+
+interface FakeDomPageDefinition {
+  text: string;
+  nodes: FakeElement[];
+}
+
+interface FakeElementOptions {
+  tag: string;
+  text?: string;
+  id?: string;
+  attrs?: Record<string, string>;
+  href?: string;
+  type?: string;
+  disabled?: boolean;
+  visible?: boolean;
+}
+
+class FakeElement {
+  readonly tagName: string;
+  readonly innerText: string;
+  readonly id: string;
+  readonly href: string | undefined;
+  readonly type: string | undefined;
+  readonly disabled: boolean;
+  readonly isContentEditable: boolean;
+  readonly style: { visibility: string; display: string };
+  readonly rect: { width: number; height: number };
+  private readonly attrs: Map<string, string>;
+
+  constructor(options: FakeElementOptions) {
+    this.tagName = options.tag.toUpperCase();
+    this.innerText = options.text ?? '';
+    this.id = options.id ?? '';
+    this.href = options.href;
+    this.type = options.type;
+    this.disabled = options.disabled ?? false;
+    this.isContentEditable =
+      options.attrs?.contenteditable === '' || options.attrs?.contenteditable?.toLowerCase() === 'true';
+    this.attrs = new Map(Object.entries(options.attrs ?? {}));
+    this.style = {
+      visibility: options.visible === false ? 'hidden' : 'visible',
+      display: options.visible === false ? 'none' : 'block',
+    };
+    this.rect = {
+      width: options.visible === false ? 0 : 120,
+      height: options.visible === false ? 0 : 32,
+    };
+  }
+
+  getBoundingClientRect(): { width: number; height: number } {
+    return this.rect;
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.attrs.has(name);
+  }
+}
+
+class FakeExplorerPage implements AutomationPage {
+  readonly calls: string[] = [];
+  readonly clickHandlers = new Map<string, string>();
+  readonly fillHandlers = new Map<string, string>();
+  readonly pages = new Map<string, FakeDomPageDefinition>();
+  currentUrl: string;
+
+  constructor(seedUrl: string, definition: FakeDomPageDefinition) {
+    this.currentUrl = seedUrl;
+    this.pages.set(seedUrl, definition);
+  }
+
+  url(): string {
+    return this.currentUrl;
+  }
+
+  async goto(url: string): Promise<void> {
+    this.calls.push(`goto:${url}`);
+    this.currentUrl = url;
+  }
+
+  async click(selector: string): Promise<void> {
+    this.calls.push(`click:${selector}`);
+    this.currentUrl = this.clickHandlers.get(selector) ?? this.currentUrl;
+  }
+
+  async fill(selector: string, value: string): Promise<void> {
+    this.calls.push(`fill:${selector}:${value}`);
+    this.currentUrl = this.fillHandlers.get(selector) ?? this.currentUrl;
+  }
+
+  async screenshot(): Promise<void> {
+    this.calls.push('screenshot');
+  }
+
+  async evaluate<R, Arg>(pageFunction: (arg: Arg) => R | Promise<R>, arg: Arg): Promise<R> {
+    this.calls.push(`evaluate:${JSON.stringify(arg)}`);
+    const oldDocument = globalThis.document;
+    const oldWindow = globalThis.window;
+    const oldCss = globalThis.CSS;
+    const currentPage = this.pages.get(this.currentUrl) ?? { text: '', nodes: [] };
+    const currentPath = new URL(this.currentUrl).pathname;
+
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        body: { innerText: currentPage.text },
+        querySelectorAll: () => currentPage.nodes,
+      },
+    });
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        location: { pathname: currentPath },
+        getComputedStyle: (node: FakeElement) => node.style,
+      },
+    });
+    Object.defineProperty(globalThis, 'CSS', {
+      configurable: true,
+      value: { escape: (value: string) => value.replaceAll('"', '\\"') },
+    });
+
+    try {
+      return await pageFunction(arg);
+    } finally {
+      restoreGlobal('document', oldDocument);
+      restoreGlobal('window', oldWindow);
+      restoreGlobal('CSS', oldCss);
+    }
+  }
+
+  locator(): AutomationLocator {
+    return {
+      waitFor: async () => undefined,
+      textContent: async () => null,
+      isVisible: async () => true,
+      fill: async () => undefined,
+      click: async () => undefined,
+      boundingBox: async () => null,
+    };
+  }
+
+  on(): unknown {
+    return undefined;
+  }
+}
+
+describe('runExplorer', () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler: TimerHandler) => {
+      if (typeof handler === 'function') {
+        handler();
+      }
+      return 0 as unknown as ReturnType<typeof setTimeout>;
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('uses the required default traversal budgets', async () => {
+    const page = new FakeExplorerPage(seedUrl(), { text: 'Home', nodes: [] });
+
+    const result = await runExplorer(page, baseRequest(), baseOptions());
+
+    expect(result.budgets).toEqual(DEFAULT_EXPLORER_BUDGETS);
+  });
+
+  it('discovers visible DOM and ARIA candidates from a controlled 17-candidate fixture', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Dashboard',
+      nodes: [
+        el({ tag: 'a', text: 'Reports', href: 'https://example.com/reports' }),
+        el({ tag: 'button', text: 'Open detail', attrs: { 'data-testid': 'open-detail' } }),
+        el({ tag: 'div', attrs: { role: 'button', 'aria-label': 'ARIA action' } }),
+        el({ tag: 'div', attrs: { role: 'link', 'aria-label': 'ARIA link' }, href: 'https://example.com/aria-link' }),
+        el({ tag: 'div', attrs: { role: 'menuitem' }, text: 'Menu item' }),
+        el({ tag: 'div', attrs: { role: 'tab' }, text: 'Settings tab' }),
+        el({ tag: 'div', attrs: { role: 'checkbox', 'aria-label': 'Filter archived' } }),
+        el({ tag: 'div', attrs: { role: 'switch', 'aria-label': 'Show disabled' } }),
+        el({ tag: 'summary', text: 'More filters' }),
+        el({ tag: 'input', attrs: { name: 'keyword' } }),
+        el({ tag: 'select', attrs: { 'aria-label': 'Status' } }),
+        el({ tag: 'textarea', attrs: { placeholder: 'Memo' } }),
+        el({ tag: 'div', text: 'Focusable action', attrs: { tabindex: '0' } }),
+        el({ tag: 'div', text: 'Search editor', attrs: { contenteditable: 'true' } }),
+        el({ tag: 'button', id: 'refresh', text: 'Refresh' }),
+        el({ tag: 'a', text: 'Help', href: 'https://example.com/help' }),
+        el({ tag: 'button', attrs: { title: 'Titled action' } }),
+      ],
+    });
+
+    const result = await runExplorer(page, baseRequest({ explorer: { budgets: { maxActions: 20 } } }), baseOptions());
+
+    expect(result.coverage.discovered).toBe(17);
+    expect(result.coverage.executed).toBe(16);
+    expect(result.findings.find((finding) => finding.label === 'Memo')).toMatchObject({
+      status: 'skipped',
+      skipCode: 'DESTRUCTIVE_MUTATION',
+    });
+    expect(result.findings.map((finding) => finding.label)).toEqual(
+      expect.arrayContaining([
+        'Reports',
+        'Open detail',
+        'ARIA action',
+        'ARIA link',
+        'Menu item',
+        'Settings tab',
+        'Filter archived',
+        'Show disabled',
+        'More filters',
+        'keyword',
+        'Status',
+        'Memo',
+        'Focusable action',
+        'Search editor',
+        'Refresh',
+        'Help',
+        'Titled action',
+      ]),
+    );
+    expect(page.calls).toContain('click:[data-testid="open-detail"]');
+    expect(page.calls).toContain('click:role=button[name="ARIA action"]');
+    expect(page.calls).toContain('click:role=checkbox[name="Filter archived"]');
+    expect(page.calls).toContain('click:role=switch[name="Show disabled"]');
+    expect(page.calls).toContain('click:#refresh');
+    expect(page.calls).toContain('fill:role=textbox[name="keyword"]:qantra-test');
+    expect(page.calls).toContain('fill:role=combobox[name="Status"]:qantra-test');
+    expect(page.calls).toContain('fill:role=textbox[name="Search editor"]:qantra-test');
+    expect(page.calls.some((call) => call.startsWith('fill:textarea'))).toBe(false);
+  });
+
+  it('blocks unsafe candidates before execution', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Danger zone',
+      nodes: [
+        el({ tag: 'button', id: 'delete', text: 'Remove record' }),
+        el({ tag: 'button', id: 'logout', text: 'Logout' }),
+        el({ tag: 'input', id: 'password', type: 'password' }),
+        el({ tag: 'button', id: 'submit', text: 'Save form', type: 'submit' }),
+        el({ tag: 'input', id: 'upload', type: 'file' }),
+        el({ tag: 'a', id: 'report', text: 'Report', href: 'https://example.com/report.csv', attrs: { download: '' } }),
+      ],
+    });
+
+    const result = await runExplorer(page, baseRequest(), baseOptions());
+
+    expect(result.findings.map((finding) => finding.skipCode)).toEqual([
+      'DESTRUCTIVE_MUTATION',
+      'LOGOUT',
+      'ACCOUNT_SECURITY_CHANGE',
+      'DESTRUCTIVE_MUTATION',
+      'FILE_UPLOAD',
+      'DOWNLOAD',
+    ]);
+    expect(page.calls.some((call) => call.startsWith('click:') || call.startsWith('fill:'))).toBe(false);
+  });
+
+  it('retries a failing safe candidate according to maxRetriesPerCandidate', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Retry',
+      nodes: [el({ tag: 'button', id: 'flaky', text: 'Open flaky panel' })],
+    });
+    let calls = 0;
+    page.clickHandlers.set('#flaky', 'throw-once');
+    page.click = async (selector: string): Promise<void> => {
+      page.calls.push(`click:${selector}`);
+      calls += 1;
+      if (calls === 1) {
+        throw new Error('temporary click failure');
+      }
+    };
+
+    const result = await runExplorer(page, baseRequest({ explorer: { budgets: { maxRetriesPerCandidate: 1 } } }), baseOptions());
+
+    expect(result.findings[0]).toMatchObject({ label: 'Open flaky panel', status: 'executed' });
+    expect(page.calls.filter((call) => call === 'click:#flaky')).toHaveLength(2);
+  });
+
+  it('filters cross-origin candidates before same-page safe candidates execute', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Mixed origin',
+      nodes: [
+        el({ tag: 'a', id: 'external', text: 'Docs', href: 'https://docs.example.org/help' }),
+        el({ tag: 'button', id: 'safe', text: 'Open safe panel' }),
+      ],
+    });
+
+    const result = await runExplorer(page, baseRequest(), baseOptions());
+
+    expect(result.findings[0]).toMatchObject({
+      label: 'Docs',
+      sameOrigin: false,
+      skipCode: 'SAME_ORIGIN_DENIED',
+    });
+    expect(result.findings[1]).toMatchObject({ label: 'Open safe panel', status: 'executed', sameOrigin: true });
+    expect(page.calls).toContain('click:#safe');
+    expect(page.calls).not.toContain('click:#external');
+  });
+
+  it('marks remaining safe candidates as budget exhausted when action budget is reached', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Budget',
+      nodes: [
+        el({ tag: 'button', id: 'one', text: 'One' }),
+        el({ tag: 'button', id: 'two', text: 'Two' }),
+        el({ tag: 'button', id: 'three', text: 'Three' }),
+      ],
+    });
+
+    const result = await runExplorer(page, baseRequest({ explorer: { budgets: { maxActions: 1 } } }), baseOptions());
+
+    expect(result.coverage.executed).toBe(1);
+    expect(result.coverage.safeExecutable).toBe(3);
+    expect(result.coverage.coveragePct).toBe(33);
+    expect(result.findings.filter((finding) => finding.skipCode === 'BUDGET_EXHAUSTED')).toHaveLength(2);
+    expect(page.calls.filter((call) => call.startsWith('click:'))).toEqual(['click:#one']);
+  });
+
+  it('stops discovering deeper pages after the max depth budget', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Home',
+      nodes: [el({ tag: 'button', id: 'next', text: 'Next' })],
+    });
+    page.pages.set('https://example.com/page-1', {
+      text: 'Page 1',
+      nodes: [el({ tag: 'button', id: 'deeper', text: 'Deeper' })],
+    });
+    page.clickHandlers.set('#next', 'https://example.com/page-1');
+
+    const result = await runExplorer(page, baseRequest({ explorer: { budgets: { maxDepth: 1 } } }), baseOptions());
+
+    expect(result.findings.map((finding) => finding.label)).toEqual(['Next']);
+    expect(page.calls).toContain('click:#next');
+    expect(page.calls).not.toContain('click:#deeper');
+  });
+
+  it('stops discovering additional pages after the max pages budget', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Home',
+      nodes: [el({ tag: 'button', id: 'next', text: 'Next' })],
+    });
+    page.pages.set('https://example.com/page-1', {
+      text: 'Page 1',
+      nodes: [el({ tag: 'button', id: 'second', text: 'Second page action' })],
+    });
+    page.clickHandlers.set('#next', 'https://example.com/page-1');
+
+    const result = await runExplorer(page, baseRequest({ explorer: { budgets: { maxPages: 1 } } }), baseOptions());
+
+    expect(result.findings.map((finding) => finding.label)).toEqual(['Next']);
+    expect(page.calls).toContain('click:#next');
+    expect(page.calls).not.toContain('click:#second');
+  });
+
+  it('counts repeated page fingerprints as loops without rediscovering duplicate candidates', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Home',
+      nodes: [
+        el({ tag: 'button', id: 'stay-one', text: 'Stay one' }),
+        el({ tag: 'button', id: 'stay-two', text: 'Stay two' }),
+      ],
+    });
+
+    const result = await runExplorer(page, baseRequest(), baseOptions());
+
+    expect(result.coverage.looped).toBe(2);
+    expect(result.findings.map((finding) => finding.label)).toEqual(['Stay one', 'Stay two']);
+    expect(result.coverage.discovered).toBe(2);
+  });
+
+  it('restores candidate origin before executing a queued candidate from another page', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Home',
+      nodes: [
+        el({ tag: 'button', id: 'to-detail', text: 'Detail' }),
+        el({ tag: 'button', id: 'home-action', text: 'Home action' }),
+      ],
+    });
+    page.pages.set('https://example.com/detail', {
+      text: 'Detail',
+      nodes: [el({ tag: 'button', id: 'detail-action', text: 'Detail action' })],
+    });
+    page.clickHandlers.set('#to-detail', 'https://example.com/detail');
+    page.clickHandlers.set('#home-action', 'https://example.com/detail');
+
+    const result = await runExplorer(page, baseRequest(), baseOptions());
+
+    expect(result.findings.map((finding) => finding.label)).toContain('Detail action');
+    expect(page.calls).toContain('goto:https://example.com/detail');
+    expect(page.calls).toContain('click:#detail-action');
+  });
+
+  it('emits progress with safe-only frontier counts and completed coverage', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Progress',
+      nodes: [
+        el({ tag: 'button', id: 'safe', text: 'Open safe panel' }),
+        el({ tag: 'button', id: 'delete', text: 'Delete account' }),
+      ],
+    });
+    const progress: ExplorerProgressV1[] = [];
+
+    const result = await runExplorer(page, baseRequest(), baseOptions({ onProgress: (event) => progress.push(event) }));
+
+    expect(result.coverage.safeExecutable).toBe(1);
+    expect(progress.find((event) => event.phase === 'safety_gate')?.frontier).toMatchObject({
+      queued: 1,
+      skipped: 1,
+    });
+    expect(progress.at(-1)).toMatchObject({
+      phase: 'completed',
+      coverage: result.coverage,
+      aiRankUsed: false,
+    });
+  });
+});
+
+function baseRequest(overrides: Partial<RunRequest> = {}): RunRequest {
+  return {
+    url: seedUrl(),
+    purpose: 'automatic explorer test',
+    ...overrides,
+  };
+}
+
+function baseOptions(overrides: Partial<Parameters<typeof runExplorer>[2]> = {}): Parameters<typeof runExplorer>[2] {
+  return {
+    runId: 'run-1',
+    sessionId: 'session-1',
+    artifactDirectory: '/tmp/qantra-test',
+    now: () => new Date('2026-08-02T00:00:00.000Z'),
+    captureScreenshot: async (name) => `/tmp/qantra-test/${name}.png`,
+    ...overrides,
+  };
+}
+
+function seedUrl(): string {
+  return 'https://example.com/dashboard';
+}
+
+function el(options: FakeElementOptions): FakeElement {
+  return new FakeElement(options);
+}
+
+function restoreGlobal(key: 'document' | 'window' | 'CSS', value: unknown): void {
+  if (value === undefined) {
+    Reflect.deleteProperty(globalThis, key);
+    return;
+  }
+  Object.defineProperty(globalThis, key, { configurable: true, value });
+}
