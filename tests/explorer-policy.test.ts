@@ -47,10 +47,24 @@ describe('explorer policy contracts', () => {
   });
 
   it('treats file inputs as file upload even without Korean copy', () => {
-    const candidate = classify(raw({ label: 'Choose file', inputType: 'file', actionType: 'fill' }));
+    const candidate = classify(raw({ label: 'Choose file', inputType: 'FILE', actionType: 'fill' }));
 
     expect(candidate.skipCode).toBe('FILE_UPLOAD');
     expect(candidate.mutationClass).toBe('destructive');
+  });
+
+  it('blocks download links even when visible copy is generic', () => {
+    const candidate = classify(raw({ label: 'Report', href: 'https://eem.linkbiz.kr/report.csv', download: true }));
+
+    expect(candidate.skipCode).toBe('DOWNLOAD');
+    expect(candidate.mutationClass).toBe('external');
+  });
+
+  it('fails closed when a candidate URL cannot be parsed', () => {
+    const candidate = classify(raw({ href: 'http://[invalid-url]' }));
+
+    expect(candidate.sameOrigin).toBe(false);
+    expect(candidate.skipCode).toBe('SAME_ORIGIN_DENIED');
   });
 
   it('admits same-origin non-destructive candidates', () => {

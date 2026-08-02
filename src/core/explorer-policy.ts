@@ -40,6 +40,7 @@ export interface RawDiscoveredCandidate {
   actionType: FrontierItemV1['actionType'];
   href?: string | undefined;
   inputType?: string | undefined;
+  download?: boolean | undefined;
   disabled?: boolean | undefined;
 }
 
@@ -73,11 +74,11 @@ export function classifyCandidate(
     mutationClass = 'destructive';
     skipCode = 'ACCOUNT_SECURITY_CHANGE';
     skipReason = '계정/보안 설정 변경 가능성이 있어 자동 실행하지 않습니다.';
-  } else if (raw.inputType === 'file' || matchesAny(normalized, FILE_UPLOAD_PATTERNS)) {
+  } else if (raw.inputType?.toLowerCase() === 'file' || matchesAny(normalized, FILE_UPLOAD_PATTERNS)) {
     mutationClass = 'destructive';
     skipCode = 'FILE_UPLOAD';
     skipReason = '파일 업로드 또는 첨부 동작은 외부 상태를 바꿀 수 있어 건너뜁니다.';
-  } else if (matchesAny(normalized, DOWNLOAD_PATTERNS)) {
+  } else if (raw.download || matchesAny(normalized, DOWNLOAD_PATTERNS)) {
     mutationClass = 'external';
     skipCode = 'DOWNLOAD';
     skipReason = '다운로드/내보내기 동작은 산출물 외부 부작용 가능성이 있어 건너뜁니다.';
@@ -166,7 +167,7 @@ function isSameOrigin(candidateUrl: string, seedUrl: string): boolean {
   try {
     return new URL(candidateUrl, seedUrl).origin === new URL(seedUrl).origin;
   } catch {
-    return true;
+    return false;
   }
 }
 

@@ -35,6 +35,7 @@ interface DomCandidate {
   actionType: FrontierItemV1['actionType'];
   href?: string | undefined;
   inputType?: string | undefined;
+  download?: boolean | undefined;
   disabled?: boolean | undefined;
 }
 
@@ -249,6 +250,7 @@ async function discoverCurrentPage(
         actionType,
         href: element.href || undefined,
         inputType: element.type || undefined,
+        download: element.hasAttribute('download'),
         disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'),
       };
     });
