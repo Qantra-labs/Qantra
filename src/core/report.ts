@@ -189,8 +189,8 @@ async function renderEvidencePptxTemplate(zip: AdmZip, result: QaTestResult): Pr
       continue;
     }
 
-    let renderedSlide = replaceTitleShapeText(slideXml, finding.title);
-    renderedSlide = replaceEvidenceShapeText(renderedSlide, finding);
+    let renderedSlide = replaceTitleShapeText(slideXml, finding.title, slideNumber);
+    renderedSlide = replaceEvidenceShapeText(renderedSlide, finding, slideNumber);
     renderedSlide = applyFindingAccent(renderedSlide, finding.kind);
 
     let imageDimensions: ImageDimensions | undefined;
@@ -204,6 +204,7 @@ async function renderEvidencePptxTemplate(zip: AdmZip, result: QaTestResult): Pr
       );
     }
     renderedSlide = updateFindingHighlight(renderedSlide, finding.targetBox, imageDimensions);
+    validateRenderedFindingSlide(slideNumber, renderedSlide, finding);
     zip.updateFile(slideName, Buffer.from(renderedSlide, 'utf8'));
   }
 
@@ -420,37 +421,130 @@ function formatPptxTarget(url: string): string {
   }
 }
 
-function replaceTitleShapeText(slideXml: string, title: string): string {
-  return replaceFirstShapeWithText(slideXml, /<p:ph[^>]*type="title"[^>]*\/>/, title);
+function replaceTitleShapeText(slideXml: string, title: string, slideNumber: number): string {
+  return replaceRequiredShapeText(
+    slideXml,
+    (shapeXml) => /<p:ph[^>]*type="title"[^>]*\/>/.test(shapeXml),
+    title,
+    slideNumber,
+    '제목',
+  );
 }
 
-function replaceEvidenceShapeText(slideXml: string, finding: PptxFinding): string {
-  const replacement =
-    finding.kind === 'pass'
-      ? `[테스트 결과]\n- ${finding.problem}\n[확인 내용]\n- ${finding.action}`
-      : finding.kind === 'uiux'
-      ? `[UI/UX 문제]\n- ${finding.problem}\n[UI/UX 개선]\n- ${finding.action}`
-      : `[오류사항]\n- ${finding.problem}\n[조치사항]\n- ${finding.action}`;
+function replaceEvidenceShapeText(slideXml: string, finding: PptxFinding, slideNumber: number): string {
+  return replaceRequiredShapeText(
+    slideXml,
+    (shapeXml) => {
+      const shapeText = extractDrawingText(shapeXml);
+      return shapeText.includes('[UI/UX 문제]') || shapeText.includes('[오류사항]');
+    },
+    formatFindingEvidenceText(finding),
+    slideNumber,
+    '증거',
+  );
+}
 
-  const shapePattern = /<p:sp>[\s\S]*?<\/p:sp>/g;
-  return slideXml.replace(shapePattern, (shapeXml) => {
-    const shapeText = extractDrawingText(shapeXml);
-    if (!shapeText.includes('[UI/UX 문제]') && !shapeText.includes('[오류사항]')) {
+function validateRenderedFindingSlide(slideNumber: number, slideXml: string, finding: PptxFinding): void {
+  const titleText = readRequiredShapeText(
+    slideXml,
+    (shapeXml) => /<p:ph[^>]*type="title"[^>]*\/>/.test(shapeXml),
+    slideNumber,
+    '제목',
+  );
+  const evidenceText = readRequiredShapeText(
+    slideXml,
+    (shapeXml) => findingSectionLabels(finding.kind).some((label) => extractDrawingText(shapeXml).includes(label)),
+    slideNumber,
+    '증거',
+  );
+  const expectedTitle = normalizePptxIntegrityText(finding.title);
+  const expectedEvidence = normalizePptxIntegrityText(formatFindingEvidenceText(finding));
+
+  if (normalizePptxIntegrityText(titleText) !== expectedTitle) {
+    throw new Error(
+      `EEM 결과서 slide${slideNumber} 렌더링 검증 실패: 제목 도형이 현재 finding 제목과 일치하지 않습니다.`,
+    );
+  }
+
+  if (normalizePptxIntegrityText(evidenceText) !== expectedEvidence) {
+    throw new Error(
+      `EEM 결과서 slide${slideNumber} 렌더링 검증 실패: 증거 도형이 현재 finding 내용과 일치하지 않습니다.`,
+    );
+  }
+}
+
+function replaceRequiredShapeText(
+  slideXml: string,
+  isTargetShape: (shapeXml: string) => boolean,
+  text: string,
+  slideNumber: number,
+  shapeLabel: string,
+): string {
+  let targetCount = 0;
+  let replaced = false;
+  const rendered = slideXml.replace(/<p:sp>[\s\S]*?<\/p:sp>/g, (shapeXml) => {
+    if (!isTargetShape(shapeXml)) {
       return shapeXml;
     }
-    return replaceShapeText(shapeXml, replacement);
-  });
-}
-
-function replaceFirstShapeWithText(slideXml: string, shapeMatcher: RegExp, text: string): string {
-  let replaced = false;
-  return slideXml.replace(/<p:sp>[\s\S]*?<\/p:sp>/g, (shapeXml) => {
-    if (replaced || !shapeMatcher.test(shapeXml)) {
+    targetCount += 1;
+    if (replaced) {
       return shapeXml;
     }
     replaced = true;
-    return replaceShapeText(shapeXml, text);
+    const renderedShape = replaceShapeText(shapeXml, text);
+    if (normalizePptxIntegrityText(extractDrawingText(renderedShape)) !== normalizePptxIntegrityText(text)) {
+      throw new Error(
+        `EEM 결과서 slide${slideNumber} 렌더링 실패: ${shapeLabel} 도형 텍스트를 교체할 수 없습니다.`,
+      );
+    }
+    return renderedShape;
   });
+
+  if (targetCount === 0) {
+    throw new Error(`EEM 결과서 slide${slideNumber} 렌더링 실패: ${shapeLabel} 도형을 찾을 수 없습니다.`);
+  }
+  if (targetCount > 1) {
+    throw new Error(`EEM 결과서 slide${slideNumber} 렌더링 실패: ${shapeLabel} 도형이 여러 개입니다.`);
+  }
+  return rendered;
+}
+
+function readRequiredShapeText(
+  slideXml: string,
+  isTargetShape: (shapeXml: string) => boolean,
+  slideNumber: number,
+  shapeLabel: string,
+): string {
+  const matches = [...slideXml.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
+    .map((match) => match[0])
+    .filter(isTargetShape);
+
+  if (matches.length === 0) {
+    throw new Error(`EEM 결과서 slide${slideNumber} 렌더링 검증 실패: ${shapeLabel} 도형을 찾을 수 없습니다.`);
+  }
+  if (matches.length > 1) {
+    throw new Error(`EEM 결과서 slide${slideNumber} 렌더링 검증 실패: ${shapeLabel} 도형이 여러 개입니다.`);
+  }
+  return extractDrawingText(matches[0]!);
+}
+
+function formatFindingEvidenceText(finding: PptxFinding): string {
+  const [problemLabel, actionLabel] = findingSectionLabels(finding.kind);
+  return `${problemLabel}\n- ${finding.problem}\n${actionLabel}\n- ${finding.action}`;
+}
+
+function findingSectionLabels(kind: PptxFindingKind): [string, string] {
+  if (kind === 'pass') {
+    return ['[테스트 결과]', '[확인 내용]'];
+  }
+  if (kind === 'uiux') {
+    return ['[UI/UX 문제]', '[UI/UX 개선]'];
+  }
+  return ['[오류사항]', '[조치사항]'];
+}
+
+function normalizePptxIntegrityText(value: string): string {
+  return value.replace(/\s+/g, '');
 }
 
 function replaceShapeText(shapeXml: string, text: string): string {

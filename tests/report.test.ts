@@ -363,6 +363,7 @@ describe('report engine', () => {
     expect(firstFindingSlide).toContain('500 Internal Server Error');
     expect(firstFindingSlide).toContain('[조치사항]');
     expect(firstFindingSlide).toContain('로그인 성공');
+    expect(drawingText(firstFindingSlide)).not.toContain('캘린더에서 요일에 맞게 날짜가');
     expect(firstFindingSlide).toContain('<a:srgbClr val="FF0000"/>');
     const renderedEvidenceShape = [...firstFindingSlide.matchAll(/<p:sp>[\s\S]*?<\/p:sp>/g)]
       .map((match) => match[0])
@@ -381,6 +382,66 @@ describe('report engine', () => {
     expect(output.readAsText('ppt/presentation.xml')).not.toContain('r:id="rId9"');
     expect(output.readAsText('ppt/_rels/presentation.xml.rels')).not.toContain('slides/slide5.xml');
     expect(output.getEntry('ppt/slides/slide5.xml')).toBeNull();
+  });
+
+  it('rejects EEM PPTX slides when the rendered finding title cannot be verified', async () => {
+    const artifactDirectory = await tempDirectory();
+    await writeFile(path.join(artifactDirectory, 'login-error.png'), tinyPng());
+    const templatePath = path.join(artifactDirectory, 'eem-template-bad-title.pptx');
+    createEvidencePptxTemplate(templatePath);
+    const template = new AdmZip(templatePath);
+    const slide2 = template.readAsText('ppt/slides/slide2.xml').replace('<p:ph type="title"/>', '<p:ph type="body"/>');
+    template.updateFile('ppt/slides/slide2.xml', Buffer.from(slide2, 'utf8'));
+    template.writeZip(templatePath);
+
+    await expect(
+      writeOfficeReport(
+        createResult({ artifactDirectory, id: 'eem-bad-title', screenshots: ['login-error.png'] }),
+        templatePath,
+      ),
+    ).rejects.toThrow('EEM 결과서 slide2 렌더링 실패: 제목 도형을 찾을 수 없습니다.');
+  });
+
+  it('rejects EEM PPTX slides when a target shape cannot replace text', async () => {
+    const artifactDirectory = await tempDirectory();
+    await writeFile(path.join(artifactDirectory, 'login-error.png'), tinyPng());
+    const templatePath = path.join(artifactDirectory, 'eem-template-unreplaceable-title.pptx');
+    createEvidencePptxTemplate(templatePath);
+    const template = new AdmZip(templatePath);
+    const slide2 = template
+      .readAsText('ppt/slides/slide2.xml')
+      .replace('<a:t>홈 &gt; 예시 2 --&gt; [QC 권한 계정]</a:t>', '');
+    template.updateFile('ppt/slides/slide2.xml', Buffer.from(slide2, 'utf8'));
+    template.writeZip(templatePath);
+
+    await expect(
+      writeOfficeReport(
+        createResult({ artifactDirectory, id: 'eem-unreplaceable-title', screenshots: ['login-error.png'] }),
+        templatePath,
+      ),
+    ).rejects.toThrow('EEM 결과서 slide2 렌더링 실패: 제목 도형 텍스트를 교체할 수 없습니다.');
+  });
+
+  it('rejects EEM PPTX slides with ambiguous evidence target shapes', async () => {
+    const artifactDirectory = await tempDirectory();
+    await writeFile(path.join(artifactDirectory, 'login-error.png'), tinyPng());
+    const templatePath = path.join(artifactDirectory, 'eem-template-ambiguous-evidence.pptx');
+    createEvidencePptxTemplate(templatePath);
+    const template = new AdmZip(templatePath);
+    const slide2 = template.readAsText('ppt/slides/slide2.xml');
+    const evidenceShape = findEvidenceShape(slide2);
+    template.updateFile(
+      'ppt/slides/slide2.xml',
+      Buffer.from(slide2.replace('</p:spTree>', `${evidenceShape}</p:spTree>`), 'utf8'),
+    );
+    template.writeZip(templatePath);
+
+    await expect(
+      writeOfficeReport(
+        createResult({ artifactDirectory, id: 'eem-ambiguous-evidence', screenshots: ['login-error.png'] }),
+        templatePath,
+      ),
+    ).rejects.toThrow('EEM 결과서 slide2 렌더링 실패: 증거 도형이 여러 개입니다.');
   });
 
   it('keeps the page path, positions the target highlight, and uses PASS-specific copy', async () => {
@@ -606,11 +667,16 @@ describe('report engine', () => {
 
     const source = new AdmZip(REAL_EEM_TEMPLATE_PATH);
     const output = new AdmZip(outputPath);
-    expect(output.readAsText('ppt/slides/slide1.xml')).toContain('example.test');
-    expect(output.readAsText('ppt/slides/slide1.xml')).toContain('테스트 결과서');
+    const coverSlide = output.readAsText('ppt/slides/slide1.xml');
+    expect(coverSlide).toContain('example.test');
+    expect(coverSlide).toContain('테스트 결과서');
+    expect(coverSlide).not.toContain('2026.07.31');
     const sourceSlide = source.readAsText('ppt/slides/slide2.xml');
     const outputSlide = output.readAsText('ppt/slides/slide2.xml');
+    const outputSlideText = drawingText(outputSlide);
     expect(outputSlide).toContain('[오류사항]');
+    expect(outputSlideText).toContain('단계 2 "로그인 버튼 클릭" 실패: 500 Internal Server Error');
+    expect(outputSlideText).not.toContain('캘린더에서 요일에 맞게 날짜가');
     expect(normalizeEvidenceShape(findEvidenceShape(outputSlide))).toBe(
       normalizeEvidenceShape(findEvidenceShape(sourceSlide)),
     );
@@ -618,6 +684,9 @@ describe('report engine', () => {
       sourceSlide.match(/<p:pic>[\s\S]*?<\/p:pic>/)?.[0],
     );
     expect(output.getEntry('ppt/media/qantra-screenshot-1.png')).toBeTruthy();
+    expect(output.readAsText('ppt/slides/_rels/slide2.xml.rels')).toContain(
+      'Target="../media/qantra-screenshot-1.png"',
+    );
     expect(output.readAsText('ppt/_rels/presentation.xml.rels')).not.toContain('slides/slide12.xml');
     expect(output.readAsText('[Content_Types].xml')).not.toContain('/ppt/slides/slide12.xml');
     expect(output.readAsText('[Content_Types].xml')).not.toContain('/ppt/notesSlides/notesSlide12.xml');
@@ -680,6 +749,8 @@ function drawingText(xml: string): string {
     .join('')
     .replaceAll('&gt;', '>')
     .replaceAll('&lt;', '<')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&apos;', "'")
     .replaceAll('&amp;', '&');
 }
 
@@ -731,7 +802,7 @@ function createCoverSlideXml(): string {
 }
 
 function createEvidenceSlideXml(slideNumber: number): string {
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="제목"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"/><a:t>홈 &gt; 예시 ${slideNumber} --&gt; [QC 권한 계정]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p></p:txBody></p:sp><p:sp><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>EEM</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="1000" y="2000"/><a:ext cx="1440000" cy="637000"/></a:xfrm></p:spPr></p:pic><p:sp><p:nvSpPr><p:cNvPr id="8" name="대상 강조"/></p:nvSpPr><p:spPr><a:xfrm><a:off x="500000" y="500000"/><a:ext cx="200000" cy="100000"/></a:xfrm><a:ln><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="ko-KR"/></a:p></p:txBody></p:sp><p:sp><p:spPr><a:ln><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:rPr><a:t>[UI/UX 문제]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 문제 ${slideNumber}</a:t></a:r></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>[UI/UX 개선]</a:t></a:r></a:p><a:p><a:pPr lvl="1"/><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 개선 ${slideNumber}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="제목"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"/><a:t>홈 &gt; 예시 ${slideNumber} --&gt; [QC 권한 계정]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p></p:txBody></p:sp><p:sp><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>EEM</a:t></a:r></a:p></p:txBody></p:sp><p:pic><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="1000" y="2000"/><a:ext cx="1440000" cy="637000"/></a:xfrm></p:spPr></p:pic><p:sp><p:nvSpPr><p:cNvPr id="8" name="대상 강조"/></p:nvSpPr><p:spPr><a:xfrm><a:off x="500000" y="500000"/><a:ext cx="200000" cy="100000"/></a:xfrm><a:ln><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="ko-KR"/></a:p></p:txBody></p:sp><p:sp><p:spPr><a:ln><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:ln></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ko-KR"><a:solidFill><a:srgbClr val="7030A0"/></a:solidFill></a:rPr><a:t>[UI/UX 문제]</a:t></a:r><a:endParaRPr lang="ko-KR"/></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>- 캘린더에서 요일에 맞게 날짜가 표시되지 않음 ${slideNumber}</a:t></a:r></a:p><a:p><a:r><a:rPr lang="ko-KR"/><a:t>[UI/UX 개선]</a:t></a:r></a:p><a:p><a:pPr lvl="1"/><a:r><a:rPr lang="ko-KR"/><a:t>- 예시 개선 ${slideNumber}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
 }
 
 function tinyPng(): Buffer {
