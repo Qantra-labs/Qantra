@@ -256,10 +256,6 @@ function buildPptxFindings(result: QaTestResult): PptxFinding[] {
       buildExplorerPptxFinding(result, finding, index, explorerContext),
     ) ?? [];
 
-  if (explorerFindings.length > 0) {
-    return explorerFindings;
-  }
-
   const failedSteps = result.steps
     .filter((step) => step.status !== 'PASS')
     .map<PptxFinding>((step) => ({
@@ -295,7 +291,7 @@ function buildPptxFindings(result: QaTestResult): PptxFinding[] {
     breadcrumb: lastStep?.breadcrumb,
   }));
 
-  const findings = [...failedSteps, ...consoleFindings, ...networkFindings];
+  const findings = deduplicatePptxFindings([...failedSteps, ...consoleFindings, ...networkFindings, ...explorerFindings]);
   if (findings.length > 0) {
     return findings;
   }
@@ -311,6 +307,18 @@ function buildPptxFindings(result: QaTestResult): PptxFinding[] {
       breadcrumb: lastStep?.breadcrumb,
     },
   ];
+}
+
+function deduplicatePptxFindings(findings: PptxFinding[]): PptxFinding[] {
+  const seen = new Set<string>();
+  return findings.filter((finding) => {
+    const key = [finding.kind, finding.title, finding.problem, finding.action, finding.pageUrl ?? ''].join('\u0000');
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
 }
 
 function buildExplorerPptxFinding(

@@ -500,6 +500,7 @@ describe('report engine', () => {
         id: 'explorer-pptx',
         status: 'PASS',
         severity: 'LOW',
+        steps: [],
         screenshots: ['finding.png'],
         consoleErrors: [],
         networkErrors: [],
@@ -529,6 +530,62 @@ describe('report engine', () => {
     expect(budgetSlide).toContain('안전 정책으로 실행 제외: Export (BUDGET_EXHAUSTED)');
     expect(budgetSlide).toContain('[UI/UX 문제]');
     expect(output.readAsText('ppt/slides/slide6.xml')).toContain('도달 불가: Admin (UNREACHABLE)');
+  });
+
+  it('merges explorer findings with failed step, console, and network evidence in EEM PPTX slides', async () => {
+    const artifactDirectory = await tempDirectory();
+    await writeFile(path.join(artifactDirectory, 'login-error.png'), tinyPng());
+    await writeFile(path.join(artifactDirectory, 'finding.png'), sizedPng(1440, 637));
+    const templatePath = path.join(artifactDirectory, 'eem-template.pptx');
+    createEvidencePptxTemplate(templatePath);
+    const consoleError: QaTestResult['consoleErrors'][number] = {
+      type: 'error',
+      text: 'Unhandled merged evidence failure',
+      timestamp: '2026-08-02T00:00:01.000Z',
+    };
+    const networkError: QaTestResult['networkErrors'][number] = {
+      method: 'POST',
+      url: 'https://example.test/api/merged-evidence',
+      status: 503,
+      statusText: 'Service Unavailable',
+      timestamp: '2026-08-02T00:00:02.000Z',
+    };
+
+    const outputPath = await writeOfficeReport(
+      createResult({
+        artifactDirectory,
+        id: 'merged-evidence',
+        screenshots: ['login-error.png', 'finding.png'],
+        consoleErrors: [consoleError, consoleError],
+        networkErrors: [networkError, networkError],
+        explorer: createExplorerResult(),
+      }),
+      templatePath,
+    );
+    const output = new AdmZip(outputPath);
+
+    const failedStepSlide = output.readAsText('ppt/slides/slide2.xml');
+    expect(failedStepSlide).toContain('단계 2 &quot;로그인 버튼 클릭&quot; 실패: 500 Internal Server Error');
+    expect(failedStepSlide).toContain('[오류사항]');
+
+    const consoleSlide = output.readAsText('ppt/slides/slide3.xml');
+    expect(consoleSlide).toContain('error: Unhandled merged evidence failure');
+    expect(consoleSlide).toContain('[오류사항]');
+
+    const networkSlide = output.readAsText('ppt/slides/slide4.xml');
+    expect(networkSlide).toContain('POST https://example.test/api/merged-evidence 503 Service Unavailable');
+    expect(networkSlide).toContain('[오류사항]');
+
+    const explorerSlide = output.readAsText('ppt/slides/slide5.xml');
+    expect(explorerSlide).toContain('기능 실행 완료: Dashboard');
+    expect(explorerSlide).toContain('탐색 요약: 커버리지 40%');
+    expect(explorerSlide).toContain('스킵 코드: BUDGET_EXHAUSTED: 2');
+    expect(explorerSlide).toContain('예산: maxDepth=4');
+
+    expect(output.readAsText('ppt/slides/slide9.xml')).toContain('도달 불가: Admin (UNREACHABLE)');
+    expect(output.getEntry('ppt/slides/slide10.xml')).toBeNull();
+    expect(output.readAsText('ppt/_rels/presentation.xml.rels')).toContain('Target="slides/slide9.xml"');
+    expect(output.readAsText('[Content_Types].xml')).toContain('PartName="/ppt/slides/slide9.xml"');
   });
 
   it('smoke-renders the real downloaded PPTX template when it is available', async () => {
