@@ -34,7 +34,7 @@ export async function runQaTest(
     );
     const result = await executePlan(request, plan, {
       artifactDirectory: runDirectory,
-      explore: request.explorer?.enabled ?? true,
+      explore: request.explorer?.enabled ?? plan.provenance !== 'explicit-json',
       onStep: (current: number, message: string) => {
         progress({ phase: 'running', message, current, total: plan.actions.length });
       },

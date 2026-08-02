@@ -55,7 +55,7 @@ export class OpenAiCompatiblePlanner implements AiPlanner {
     const content = payload.choices?.[0]?.message?.content;
     if (!content) throw new Error('AI planner returned an empty response.');
 
-    const plan = parsePlanJson(content, request);
+    const plan = parsePlanJson(content, request, 'ai');
     if (!plan) throw new Error('AI planner returned an invalid Qantra action plan.');
     return plan;
   }

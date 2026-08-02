@@ -16,6 +16,7 @@ export interface QaPlan {
   purpose: string;
   expected: string;
   actions: QaAction[];
+  provenance?: 'safe-default' | 'explicit-json' | 'ai';
 }
 
 export interface ConsoleEvidence {

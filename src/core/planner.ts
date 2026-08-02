@@ -10,7 +10,7 @@ interface JsonPlanInput {
 const FALLBACK_EXPECTED = '대상 페이지가 주요 오류 없이 열리고 테스트 목적에 필요한 화면 상태를 확인할 수 있다.';
 
 export function createPlan(request: RunRequest): QaPlan {
-  const jsonPlan = parsePlanJson(request.purpose, request);
+  const jsonPlan = parsePlanJson(request.purpose, request, 'explicit-json');
   if (jsonPlan) {
     return jsonPlan;
   }
@@ -23,10 +23,15 @@ export function createPlan(request: RunRequest): QaPlan {
     purpose,
     expected: inferExpected(purpose),
     actions: insertAuthenticateAction(buildSafeDefaultActions(request.url, purpose), request),
+    provenance: 'safe-default',
   };
 }
 
-export function parsePlanJson(input: string, request: RunRequest): QaPlan | null {
+export function parsePlanJson(
+  input: string,
+  request: RunRequest,
+  provenance: QaPlan['provenance'] = 'explicit-json',
+): QaPlan | null {
   const raw = extractJsonObject(input);
   if (!raw) {
     return null;
@@ -49,6 +54,7 @@ export function parsePlanJson(input: string, request: RunRequest): QaPlan | null
       purpose: normalizeText(parsed.purpose) || request.purpose,
       expected: normalizeText(parsed.expected) || FALLBACK_EXPECTED,
       actions: insertAuthenticateAction(withNavigation, request),
+      provenance,
     };
   } catch {
     return null;
