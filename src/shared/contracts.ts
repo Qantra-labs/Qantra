@@ -12,6 +12,7 @@ export type QaAction =
   | { type: 'screenshot'; name?: string; description: string };
 
 export interface QaPlan {
+  id?: string;
   title: string;
   purpose: string;
   expected: string;
@@ -84,6 +85,7 @@ export interface FrontierItemV1 {
 
 export interface ReplayStepV1 {
   candidateId: string;
+  description?: string;
   actionType: FrontierItemV1['actionType'];
   selectorHint: string;
   urlBefore: string;
@@ -160,12 +162,26 @@ export interface FunctionFindingV1 {
 export interface ExplorerResultV1 {
   schemaVersion: ExplorerResultSchema;
   runId: string;
+  status?: TestStatus;
+  title?: string;
+  purpose?: string;
+  url?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
   seedUrl: string;
   finalUrl: string;
+  fullCrawl?: CrawlStateV1;
   coverage: CoverageSummaryV1;
   findings: FunctionFindingV1[];
   checkpoints: RunCheckpointV1[];
   budgets: ExplorerBudgetsV1;
+  screenshots?: string[];
+  consoleErrors?: ConsoleEvidence[];
+  networkErrors?: NetworkEvidence[];
+  artifactDirectory?: string;
+  redactionApplied?: boolean;
+  redactionVersion?: 'explorer-redaction.v1';
 }
 
 export interface ExplorerProgressV1 {

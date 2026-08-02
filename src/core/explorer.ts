@@ -72,6 +72,7 @@ export async function runExplorer(
   options: RunExplorerOptions,
 ): Promise<ExplorerResultV1> {
   const budgets = mergeExplorerBudgets(request.explorer?.budgets);
+  const startedAt = options.now();
   const started = Date.now();
   const seedUrl = request.url;
   const secretTokens = [request.credentials?.username, request.credentials?.password].filter((value): value is string =>
@@ -108,7 +109,9 @@ export async function runExplorer(
   visitedFingerprints.push(currentFingerprint);
   visitOrder.push(page.url());
 
-  await discoverCurrentPage(page, seedUrl, state, findings, options, redactor);
+  if (await discoverCurrentPage(page, seedUrl, state, findings, options, redactor)) {
+    saveCheckpoint(page, state, replaySteps, redactor, options, checkpoints);
+  }
   const pending = (): FrontierItemV1[] =>
     state.frontier.filter((candidate) => !findings.has(candidate.candidateId) && !candidate.skipCode);
 
@@ -140,7 +143,27 @@ export async function runExplorer(
       try {
         if (page.url() !== candidate.origin) {
           emitProgress(options, redactor, buildProgress('restoring', `기능 위치로 복구: ${redactor.text(candidate.label)}`, state, candidate));
-          const checkpointToRestore = findRestoreCheckpoint(candidate, checkpoints, redactor) ?? branchCheckpoint;
+          const checkpointToRestore =
+            findRestoreCheckpoint(candidate, state, checkpoints, redactor) ??
+            (isRestoreCheckpointMatch(branchCheckpoint, candidate, state, redactor) ? branchCheckpoint : undefined);
+          if (!checkpointToRestore) {
+            findings.set(candidate.candidateId, {
+              candidateId: candidate.candidateId,
+              label: redactor.text(candidate.label),
+              status: 'unreachable',
+              decisionReason: 'no auth-compatible checkpoint found for candidate origin',
+              mutationClass: candidate.mutationClass,
+              sameOrigin: candidate.sameOrigin,
+              skipCode: 'UNREACHABLE',
+              pageUrl: redactor.url(candidate.origin),
+              fingerprint: candidate.fingerprint,
+              evidence: {
+                consoleErrors: 0,
+                networkErrors: 0,
+              },
+            });
+            continue exploration;
+          }
           const restoreResult = await restoreCheckpoint(
             page,
             checkpointToRestore,
@@ -186,6 +209,7 @@ export async function runExplorer(
         );
         const replayStep: ReplayStepV1 = {
           candidateId: candidate.candidateId,
+          description: redactor.text(candidate.label),
           actionType: candidate.actionType,
           selectorHint: candidate.selectorHint,
           urlBefore,
@@ -217,7 +241,9 @@ export async function runExplorer(
         }
 
         if (visitedFingerprints.length <= budgets.maxDepth && visitOrder.length <= budgets.maxPages) {
-          await discoverCurrentPage(page, seedUrl, state, findings, options, redactor);
+          if (await discoverCurrentPage(page, seedUrl, state, findings, options, redactor)) {
+            saveCheckpoint(page, state, replaySteps, redactor, options, checkpoints);
+          }
         }
 
         if (page.url() !== seedUrl) {
@@ -267,16 +293,32 @@ export async function runExplorer(
   coverage.looped = loopedCount;
   state.coverage = coverage;
   emitProgress(options, redactor, buildProgress('completed', `자동 탐색 완료: 안전 기능 ${coverage.executed}/${coverage.safeExecutable}개 실행`, state));
+  const finishedAt = options.now();
+  const screenshots = resultFindings.flatMap((finding) => (finding.screenshot ? [finding.screenshot] : []));
 
   return redactor.result({
     schemaVersion: 'explorer-result.v1',
     runId: options.runId,
+    status: resultFindings.some((finding) => finding.status === 'failed' || finding.status === 'unreachable') ? 'FAIL' : 'PASS',
+    title: 'Automatic explorer crawl',
+    purpose: request.purpose,
+    url: redactor.url(seedUrl),
+    startedAt: startedAt.toISOString(),
+    finishedAt: finishedAt.toISOString(),
+    durationMs: Math.max(0, finishedAt.getTime() - startedAt.getTime()),
     seedUrl: redactor.url(seedUrl),
     finalUrl: redactor.url(page.url()),
+    fullCrawl: redactCrawlState(state, redactor),
     coverage,
     findings: resultFindings,
     checkpoints,
     budgets,
+    screenshots,
+    consoleErrors: [],
+    networkErrors: [],
+    artifactDirectory: redactor.text(options.artifactDirectory),
+    redactionApplied: secretTokens.length > 0 || redactor.url(seedUrl) !== seedUrl,
+    redactionVersion: 'explorer-redaction.v1',
   });
 }
 
@@ -287,7 +329,7 @@ async function discoverCurrentPage(
   findings: Map<string, FunctionFindingV1>,
   options: RunExplorerOptions,
   redactor: ExplorerRedactor,
-): Promise<void> {
+): Promise<boolean> {
   emitProgress(options, redactor, buildProgress('discovering', '현재 화면의 기능 후보를 수집합니다.', state));
   const fingerprint = await fingerprintPage(page);
   const discoveryLimit = Math.max(0, state.budgets.maxActions + state.budgets.maxPages + state.budgets.maxDepth);
@@ -447,9 +489,11 @@ async function discoverCurrentPage(
     ),
   );
 
+  let addedCandidate = false;
   for (const candidate of classified) {
     if (!state.frontier.some((item) => item.candidateId === candidate.candidateId)) {
       state.frontier.push(candidate);
+      addedCandidate = true;
     }
     if (candidate.skipCode && !findings.has(candidate.candidateId)) {
       findings.set(candidate.candidateId, {
@@ -468,6 +512,7 @@ async function discoverCurrentPage(
 
   state.coverage = summarizeCoverage([...findings.values()]);
   emitProgress(options, redactor, buildProgress('safety_gate', `위험 후보 ${state.coverage.skipped}개를 실행 전 차단했습니다.`, state));
+  return addedCandidate;
 }
 
 async function executeCandidate(page: AutomationPage, candidate: FrontierItemV1): Promise<void> {
@@ -525,14 +570,40 @@ function saveCheckpoint(
   return checkpoint;
 }
 
-function findRestoreCheckpoint(
+export function findRestoreCheckpoint(
   candidate: FrontierItemV1,
+  state: CrawlStateV1,
   checkpoints: RunCheckpointV1[],
-  redactor: ExplorerRedactor,
+  redactor: { url: (value: string) => string },
 ): RunCheckpointV1 | undefined {
   return checkpoints
-    .filter((checkpoint) => checkpoint.url === redactor.url(candidate.origin) && checkpoint.restoreStatus !== 'failed')
+    .filter((checkpoint) => isRestoreCheckpointMatch(checkpoint, candidate, state, redactor))
     .at(-1);
+}
+
+function isRestoreCheckpointMatch(
+  checkpoint: RunCheckpointV1,
+  candidate: FrontierItemV1,
+  state: CrawlStateV1,
+  redactor: { url: (value: string) => string },
+): boolean {
+  return (
+    checkpoint.url === redactor.url(candidate.origin) &&
+    checkpoint.authState === state.authState &&
+    checkpoint.authMode === state.authMode &&
+    checkpoint.restoreStatus !== 'failed'
+  );
+}
+
+function redactCrawlState(state: CrawlStateV1, redactor: ExplorerRedactor): CrawlStateV1 {
+  return {
+    ...state,
+    seedUrl: redactor.url(state.seedUrl),
+    currentUrl: redactor.url(state.currentUrl),
+    frontier: state.frontier.map(redactor.frontierItem),
+    visitedFingerprints: [...state.visitedFingerprints],
+    visitOrder: state.visitOrder.map(redactor.url),
+  };
 }
 
 async function restoreCheckpoint(
@@ -691,6 +762,7 @@ function createExplorerRedactor(secretTokens: string[]): ExplorerRedactor {
   const url = (value: string): string => redactUrl(value, secretTokens);
   const replayStep = (step: ReplayStepV1): ReplayStepV1 => ({
     candidateId: step.candidateId,
+    ...(step.description ? { description: text(step.description) } : {}),
     actionType: step.actionType,
     selectorHint: text(step.selectorHint),
     urlBefore: url(step.urlBefore),

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AutomationLocator, AutomationPage } from '../src/core/automation';
-import { runExplorer } from '../src/core/explorer';
-import type { RunRequest } from '../src/shared/contracts';
+import { findRestoreCheckpoint, runExplorer } from '../src/core/explorer';
+import type { CrawlStateV1, FrontierItemV1, RunCheckpointV1, RunRequest } from '../src/shared/contracts';
 
 interface FakeDomPageDefinition {
   text: string;
@@ -192,16 +192,64 @@ describe('explorer checkpoint recovery', () => {
     const result = await runExplorer(page, baseRequest({ explorer: { budgets: { checkpointEveryActions: 2 } } }), baseOptions());
 
     expect(result.findings.filter((finding) => finding.status === 'executed')).toHaveLength(2);
-    expect(result.checkpoints).toHaveLength(3);
+    expect(result.checkpoints).toHaveLength(4);
     expect(result.checkpoints[0]).toMatchObject({
       schemaVersion: 'run-checkpoint.v1',
       url: seedUrl(),
-      frontierCursor: 1,
+      frontierCursor: 0,
       replaySteps: [],
       restoreStatus: 'pending',
     });
-    expect(result.checkpoints[1]?.frontierCursor).toBe(2);
-    expect(result.checkpoints[2]?.replaySteps).toHaveLength(2);
+    expect(result.checkpoints[1]?.frontierCursor).toBe(1);
+    expect(result.checkpoints[2]?.frontierCursor).toBe(2);
+    expect(result.checkpoints[3]?.replaySteps).toHaveLength(2);
+  });
+
+  it('serializes the explorer result with approved PRD fields and non-secret redaction metadata', async () => {
+    const page = new RecoveryFakePage(seedUrl(), {
+      text: 'Dashboard',
+      nodes: [el({ tag: 'button', id: 'open', text: 'Open panel' })],
+    });
+
+    const result = await runExplorer(
+      page,
+      baseRequest({
+        url: 'https://example.com/dashboard?access_token=result-secret',
+        credentials: { username: 'contract-user', password: 'contract-password' },
+      }),
+      baseOptions(),
+    );
+    const serialized = JSON.stringify(result);
+
+    expect(result).toMatchObject({
+      schemaVersion: 'explorer-result.v1',
+      runId: 'run-1',
+      status: 'PASS',
+      title: 'Automatic explorer crawl',
+      purpose: 'checkpoint recovery test',
+      url: 'https://example.com/dashboard?redacted=[REDACTED]',
+      seedUrl: 'https://example.com/dashboard?redacted=[REDACTED]',
+      finalUrl: expect.any(String),
+      startedAt: '2026-08-02T00:00:00.000Z',
+      finishedAt: '2026-08-02T00:00:00.000Z',
+      durationMs: 0,
+      fullCrawl: expect.objectContaining({
+        schemaVersion: 'crawl-state.v1',
+        authState: 'authenticated',
+        authMode: 'credentials',
+      }),
+      screenshots: expect.any(Array),
+      consoleErrors: [],
+      networkErrors: [],
+      artifactDirectory: '/tmp/qantra-test',
+      redactionApplied: true,
+      redactionVersion: 'explorer-redaction.v1',
+    });
+    expect(result.fullCrawl?.frontier).toHaveLength(1);
+    expect(serialized).not.toContain('contract-user');
+    expect(serialized).not.toContain('contract-password');
+    expect(serialized).not.toContain('result-secret');
+    expect(serialized).not.toContain('redactionTokens');
   });
 
   it('restores an authenticated branch by reloading a live-session checkpoint before executing it', async () => {
@@ -250,6 +298,60 @@ describe('explorer checkpoint recovery', () => {
     );
     expect(JSON.stringify(result.checkpoints)).not.toContain('Sup3rSecret!');
     expect(JSON.stringify(result.checkpoints)).not.toContain('qa-user@example.com');
+  });
+
+  it('executes reachable child candidates with the default checkpoint cadence', async () => {
+    const detailUrl = 'https://example.com/detail';
+    const page = new RecoveryFakePage(seedUrl(), {
+      text: 'Home',
+      nodes: [el({ tag: 'button', id: 'to-detail', text: 'Detail' })],
+    });
+    page.pages.set(detailUrl, {
+      text: 'Detail',
+      nodes: [el({ tag: 'button', id: 'child-action', text: 'Child action' })],
+    });
+    page.clickHandlers.set('#to-detail', detailUrl);
+
+    const result = await runExplorer(page, baseRequest(), baseOptions());
+
+    expect(result.budgets.checkpointEveryActions).toBe(3);
+    expect(result.findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: 'Detail', status: 'executed' }),
+        expect.objectContaining({ label: 'Child action', status: 'executed' }),
+      ]),
+    );
+    expect(result.findings.find((finding) => finding.label === 'Child action')?.skipCode).toBeUndefined();
+    expect(result.checkpoints).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          url: detailUrl,
+          replaySteps: [expect.objectContaining({ candidateId: expect.any(String) })],
+          restoreStatus: 'restored',
+        }),
+      ]),
+    );
+    expect(page.calls).toContain(`goto:${detailUrl}`);
+    expect(page.calls).toContain('click:#child-action');
+  });
+
+  it('selects restore checkpoints only when URL and auth mode match', () => {
+    const candidate: FrontierItemV1 = {
+      candidateId: 'cand-child',
+      fingerprint: 'fp-auth',
+      origin: 'https://example.com/shared',
+      label: 'Child action',
+      selectorHint: '#child',
+      actionType: 'click',
+      mutationClass: 'read',
+      sameOrigin: true,
+    };
+    const state = crawlState({ authState: 'authenticated', authMode: 'credentials' });
+    const anonymous = checkpoint({ checkpointId: 'anon', authState: 'anonymous', authMode: 'none' });
+    const authenticated = checkpoint({ checkpointId: 'auth', authState: 'authenticated', authMode: 'credentials' });
+
+    expect(findRestoreCheckpoint(candidate, state, [anonymous, authenticated], { url: (value) => value })).toBe(authenticated);
+    expect(findRestoreCheckpoint(candidate, state, [anonymous], { url: (value) => value })).toBeUndefined();
   });
 
   it('marks a branch unreachable with restore evidence when checkpoint reload fails', async () => {
@@ -443,6 +545,65 @@ function seedUrl(): string {
 
 function el(options: FakeElementOptions): FakeElement {
   return new FakeElement(options);
+}
+
+function crawlState(overrides: Partial<CrawlStateV1> = {}): CrawlStateV1 {
+  return {
+    schemaVersion: 'crawl-state.v1',
+    runId: 'run-1',
+    sessionId: 'session-1',
+    seedUrl: seedUrl(),
+    currentUrl: 'https://example.com/shared',
+    currentFingerprint: 'fp-auth',
+    frontierCursor: 1,
+    frontier: [],
+    visitedFingerprints: ['fp-auth'],
+    visitOrder: ['https://example.com/shared'],
+    authState: 'anonymous',
+    authMode: 'none',
+    budgets: {
+      maxDepth: 4,
+      maxPages: 20,
+      maxActions: 50,
+      maxRetriesPerCandidate: 1,
+      maxElapsedMs: 90_000,
+      checkpointEveryActions: 3,
+      sameOriginOnly: true,
+    },
+    coverage: {
+      schemaVersion: 'coverage-summary.v1',
+      discovered: 0,
+      safeExecutable: 0,
+      executed: 0,
+      skipped: 0,
+      unreachable: 0,
+      failed: 0,
+      looped: 0,
+      coveragePct: 100,
+      discoveredByType: {},
+      skippedByCode: {},
+    },
+    ...overrides,
+  };
+}
+
+function checkpoint(overrides: Partial<RunCheckpointV1> = {}): RunCheckpointV1 {
+  return {
+    schemaVersion: 'run-checkpoint.v1',
+    checkpointId: 'checkpoint',
+    createdAt: '2026-08-02T00:00:00.000Z',
+    runId: 'run-1',
+    url: 'https://example.com/shared',
+    fingerprint: 'fp-auth',
+    frontierCursor: 1,
+    replaySteps: [],
+    authState: 'anonymous',
+    authMode: 'none',
+    frontierSnapshot: [],
+    visitedFingerprints: ['fp-auth'],
+    restoreStatus: 'pending',
+    ...overrides,
+  };
 }
 
 function selectorFor(node: FakeElement): string {
