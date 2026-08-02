@@ -136,7 +136,6 @@ export interface RunCheckpointV1 {
   authMode: CrawlStateV1['authMode'];
   frontierSnapshot: FrontierItemV1[];
   visitedFingerprints: string[];
-  redactionTokens: string[];
   restoreStatus?: 'pending' | 'restored' | 'failed';
   restoreFailureReason?: string;
 }
