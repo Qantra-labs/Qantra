@@ -34,8 +34,18 @@ export async function runQaTest(
     );
     const result = await executePlan(request, plan, {
       artifactDirectory: runDirectory,
+      explore: request.explorer?.enabled ?? true,
       onStep: (current: number, message: string) => {
         progress({ phase: 'running', message, current, total: plan.actions.length });
+      },
+      onExplorerProgress: (explorerProgress) => {
+        progress({
+          phase: 'exploring',
+          message: explorerProgress.message,
+          explorer: explorerProgress,
+          ...(explorerProgress.current === undefined ? {} : { current: explorerProgress.current }),
+          ...(explorerProgress.total === undefined ? {} : { total: explorerProgress.total }),
+        });
       },
     });
 

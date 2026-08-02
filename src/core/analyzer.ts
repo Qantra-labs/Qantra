@@ -8,6 +8,7 @@ import type {
   Severity,
   StepResult,
   TestStatus,
+  ExplorerResultV1,
 } from '../shared/contracts';
 
 export interface ExecutionEvidence {
@@ -21,6 +22,7 @@ export interface ExecutionEvidence {
   networkErrors: NetworkEvidence[];
   artifactDirectory: string;
   fatalError?: string;
+  explorer?: ExplorerResultV1;
 }
 
 export function analyzeResult(plan: QaPlan, evidence: ExecutionEvidence): QaTestResult {
@@ -45,12 +47,17 @@ export function analyzeResult(plan: QaPlan, evidence: ExecutionEvidence): QaTest
     consoleErrors: evidence.consoleErrors,
     networkErrors: evidence.networkErrors,
     artifactDirectory: evidence.artifactDirectory,
+    ...(evidence.explorer ? { explorer: evidence.explorer } : {}),
   };
 }
 
 function determineStatus(evidence: ExecutionEvidence): TestStatus {
   if (evidence.fatalError) {
     return 'ERROR';
+  }
+
+  if (evidence.explorer && evidence.explorer.coverage.failed > 0) {
+    return 'FAIL';
   }
 
   if (evidence.steps.some((step) => step.status !== 'PASS')) {
@@ -71,6 +78,10 @@ function determineSeverity(status: TestStatus, evidence: ExecutionEvidence): Sev
 
   if (status === 'ERROR') {
     return 'CRITICAL';
+  }
+
+  if (evidence.explorer && evidence.explorer.coverage.failed > 0) {
+    return 'HIGH';
   }
 
   if (
@@ -101,6 +112,11 @@ function buildActual(status: TestStatus, evidence: ExecutionEvidence): string {
     return `${failedStep.description} 단계 실패: ${failedStep.error ?? '알 수 없는 오류'}`;
   }
 
+  const failedFunction = evidence.explorer?.findings.find((finding) => finding.status === 'failed');
+  if (failedFunction) {
+    return `${failedFunction.label} 기능 탐색 실패: ${failedFunction.decisionReason}`;
+  }
+
   const serverError = evidence.networkErrors.find((error) => (error.status ?? 0) >= 500);
   if (serverError) {
     return `${serverError.status} ${serverError.statusText ?? 'Server Error'}: ${serverError.url}`;
@@ -119,6 +135,10 @@ function buildActual(status: TestStatus, evidence: ExecutionEvidence): string {
   const consoleError = evidence.consoleErrors[0];
   if (consoleError) {
     return `Console ${consoleError.type}: ${consoleError.text}`;
+  }
+
+  if (status === 'PASS' && evidence.explorer) {
+    return `로그인 후 자동 탐색 기준 안전 기능 ${evidence.explorer.coverage.executed}/${evidence.explorer.coverage.safeExecutable}개를 실행했다.`;
   }
 
   return status === 'PASS' ? '계획된 테스트 단계가 모두 통과했다.' : '테스트 실패 원인이 수집되지 않았다.';

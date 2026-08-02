@@ -239,6 +239,38 @@ function updateCoverSlide(zip: AdmZip, result: QaTestResult): void {
 function buildPptxFindings(result: QaTestResult): PptxFinding[] {
   const screenshotForStep = (screenshot?: string) => screenshot ?? result.screenshots[0];
   const lastStep = result.steps.at(-1);
+  const explorerFindings =
+    result.explorer?.findings.map<PptxFinding>((finding, index) => {
+      const kind: PptxFindingKind =
+        finding.status === 'failed' ? 'error' : finding.status === 'skipped' || finding.status === 'unreachable' ? 'uiux' : 'pass';
+      const statusLabel =
+        finding.status === 'executed'
+          ? '기능 실행 완료'
+          : finding.status === 'failed'
+          ? '기능 실행 실패'
+          : finding.status === 'unreachable'
+          ? '도달 불가'
+          : '안전 정책으로 실행 제외';
+      return {
+        kind,
+        title: `${formatBreadcrumbPath(undefined, finding.pageUrl ?? result.url)} > ${finding.label} > [QC 권한 계정]`,
+        problem:
+          kind === 'pass'
+            ? `${statusLabel}: ${finding.label}`
+            : `${statusLabel}: ${finding.label} (${finding.skipCode ?? finding.mutationClass})`,
+        action:
+          kind === 'pass'
+            ? finding.decisionReason
+            : `${finding.decisionReason} 동일 출처: ${finding.sameOrigin ? '예' : '아니오'}`,
+        screenshot: finding.screenshot ?? result.screenshots[index] ?? result.screenshots[0],
+        pageUrl: finding.pageUrl,
+      };
+    }) ?? [];
+
+  if (explorerFindings.length > 0) {
+    return explorerFindings;
+  }
+
   const failedSteps = result.steps
     .filter((step) => step.status !== 'PASS')
     .map<PptxFinding>((step) => ({

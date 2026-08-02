@@ -231,7 +231,7 @@ function renderResult(result: QaTestResult): void {
   resultMeta.textContent = redactCredentials(`${result.url} · ${formatDuration(result.durationMs)} · ${formatDateTime(result.finishedAt)}`);
   severityValue.textContent = result.severity;
   expectedText.textContent = redactCredentials(result.expected);
-  actualText.textContent = redactCredentials(result.actual);
+  actualText.textContent = redactCredentials(formatActualWithExplorer(result));
 
   replaceList(stepResults, result.steps, (step) => {
     const item = document.createElement('li');
@@ -405,12 +405,26 @@ function phaseLabel(phase: RunProgress['phase']): string {
   const labels: Record<RunProgress['phase'], string> = {
     planning: 'Planning',
     running: 'Running',
+    exploring: 'Exploring',
     analyzing: 'Analyzing',
     reporting: 'Reporting',
     completed: 'Completed',
     failed: 'Failed',
   };
   return labels[phase];
+}
+
+function formatActualWithExplorer(result: QaTestResult): string {
+  if (!result.explorer) {
+    return result.actual;
+  }
+
+  const coverage = result.explorer.coverage;
+  return [
+    result.actual,
+    `자동 탐색 커버리지: ${coverage.coveragePct}%`,
+    `발견 ${coverage.discovered}개 · 실행 ${coverage.executed}개 · 스킵 ${coverage.skipped}개 · 실패 ${coverage.failed}개`,
+  ].join('\n');
 }
 
 function formatDuration(durationMs: number): string {

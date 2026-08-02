@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
@@ -7,6 +8,7 @@ import type { Browser, BrowserContext, ConsoleMessage, Page, Request, Response }
 
 import type {
   ConsoleEvidence,
+  ExplorerProgressV1,
   NetworkEvidence,
   QaAction,
   QaPlan,
@@ -16,6 +18,7 @@ import type {
   TestStatus,
 } from '../shared/contracts';
 import { analyzeResult, type ExecutionEvidence } from './analyzer';
+import { runExplorer } from './explorer';
 
 export interface AutomationPage {
   url(): string;
@@ -67,6 +70,8 @@ export interface ExecutePlanOptions {
   createSession?: () => Promise<BrowserSession>;
   now?: () => Date;
   onStep?: (current: number, message: string) => void;
+  onExplorerProgress?: (progress: ExplorerProgressV1) => void;
+  explore?: boolean;
 }
 
 const DEFAULT_ACTION_TIMEOUT_MS = 7_000;
@@ -138,7 +143,10 @@ export async function collectExecutionEvidence(
   const networkErrors: NetworkEvidence[] = [];
   const screenshots: string[] = [];
   const steps: StepResult[] = [];
+  const runId = randomUUID();
+  const sessionId = randomUUID();
   let fatalError: string | undefined;
+  let explorer: ExecutionEvidence['explorer'];
   let session: BrowserSession | null = null;
 
   try {
@@ -164,6 +172,18 @@ export async function collectExecutionEvidence(
         break;
       }
     }
+
+    const shouldExplore = options.explore ?? false;
+    if (shouldExplore && !steps.some((step) => step.status !== 'PASS')) {
+      explorer = await runExplorer(session.page, request, {
+        runId,
+        sessionId,
+        artifactDirectory,
+        now,
+        captureScreenshot: (name) => captureScreenshot(session!.page, artifactDirectory, name, screenshots),
+        onProgress: options.onExplorerProgress,
+      });
+    }
   } catch (error) {
     fatalError = toErrorMessage(error);
   } finally {
@@ -188,6 +208,7 @@ export async function collectExecutionEvidence(
     consoleErrors,
     networkErrors,
     artifactDirectory,
+    ...(explorer ? { explorer } : {}),
     ...(fatalError ? { fatalError } : {}),
   };
 }
