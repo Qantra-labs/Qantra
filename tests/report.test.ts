@@ -7,6 +7,9 @@ import { describe, expect, it } from 'vitest';
 import { generateReport, replaceReportTokens, writeOfficeReport } from '../src/core/report';
 import type { QaTestResult } from '../src/shared/contracts';
 
+const REAL_EEM_TEMPLATE_PATH =
+  '/Users/minsu/Downloads/(주)_마이링크_EEM_테스트결과서_v0.1_기획팀_톰.pptx';
+
 describe('report engine', () => {
   it('writes a JSON result when no template is provided', async () => {
     const artifactDirectory = await tempDirectory();
@@ -113,9 +116,45 @@ describe('report engine', () => {
     expect(output.getEntry('ppt/slides/slide5.xml')).toBeNull();
   });
 
+  it('clones the template body slide when findings exceed the original slide capacity', async () => {
+    const artifactDirectory = await tempDirectory();
+    await writeFile(path.join(artifactDirectory, 'finding.png'), tinyPng());
+    const templatePath = path.join(artifactDirectory, 'eem-template.pptx');
+    createEvidencePptxTemplate(templatePath);
+    const steps = Array.from({ length: 6 }, (_, index) => ({
+      index: index + 1,
+      description: `동적 테스트 ${index + 1}`,
+      action: 'click' as const,
+      status: 'FAIL' as const,
+      durationMs: 100,
+      error: `실패 ${index + 1}`,
+      screenshot: 'finding.png',
+    }));
+
+    const outputPath = await writeOfficeReport(
+      createResult({
+        artifactDirectory,
+        id: 'dynamic-slides',
+        steps,
+        screenshots: ['finding.png'],
+        consoleErrors: [],
+        networkErrors: [],
+      }),
+      templatePath,
+    );
+    const output = new AdmZip(outputPath);
+
+    expect(output.getEntry('ppt/slides/slide6.xml')).toBeTruthy();
+    expect(output.getEntry('ppt/slides/slide7.xml')).toBeTruthy();
+    expect(output.readAsText('ppt/slides/slide7.xml')).toContain('동적 테스트 6');
+    expect(output.readAsText('ppt/presentation.xml')).toContain('id="262"');
+    expect(output.readAsText('ppt/_rels/presentation.xml.rels')).toContain('Target="slides/slide7.xml"');
+    expect(output.readAsText('[Content_Types].xml')).toContain('PartName="/ppt/slides/slide7.xml"');
+    expect(output.readAsText('ppt/slides/_rels/slide7.xml.rels')).not.toContain('/notesSlide');
+    expect(output.getEntry('ppt/media/qantra-screenshot-6.png')).toBeTruthy();
+  });
+
   it('smoke-renders the real downloaded PPTX template when it is available', async () => {
-    const realTemplatePath =
-      '/Users/minsu/Downloads/(주)_마이링크_EEM_테스트결과서_v0.1_기획팀_톰.pptx';
     const artifactDirectory = await tempDirectory();
     const screenshotPath = path.join(artifactDirectory, 'login-error.png');
     await writeFile(screenshotPath, tinyPng());
@@ -123,7 +162,7 @@ describe('report engine', () => {
 
     let outputPath: string;
     try {
-      outputPath = await writeOfficeReport(result, realTemplatePath);
+      outputPath = await writeOfficeReport(result, REAL_EEM_TEMPLATE_PATH);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         return;
@@ -131,7 +170,7 @@ describe('report engine', () => {
       throw error;
     }
 
-    const source = new AdmZip(realTemplatePath);
+    const source = new AdmZip(REAL_EEM_TEMPLATE_PATH);
     const output = new AdmZip(outputPath);
     expect(output.readAsText('ppt/slides/slide1.xml')).toContain('example.test');
     expect(output.readAsText('ppt/slides/slide1.xml')).toContain('테스트 결과서');
@@ -146,6 +185,50 @@ describe('report engine', () => {
     );
     expect(output.getEntry('ppt/media/qantra-screenshot-1.png')).toBeTruthy();
     expect(output.readAsText('ppt/_rels/presentation.xml.rels')).not.toContain('slides/slide12.xml');
+    expect(output.readAsText('[Content_Types].xml')).not.toContain('/ppt/slides/slide12.xml');
+    expect(output.readAsText('[Content_Types].xml')).not.toContain('/ppt/notesSlides/notesSlide12.xml');
+    expect(output.readAsText('docProps/app.xml')).toContain('<Slides>4</Slides>');
+  });
+
+  it('extends the real EEM template beyond its original eleven body slides', async () => {
+    const artifactDirectory = await tempDirectory();
+    await writeFile(path.join(artifactDirectory, 'finding.png'), tinyPng());
+    const steps = Array.from({ length: 13 }, (_, index) => ({
+      index: index + 1,
+      description: `실제 양식 동적 테스트 ${index + 1}`,
+      action: 'assertVisible' as const,
+      status: 'FAIL' as const,
+      durationMs: 100,
+      error: `실패 ${index + 1}`,
+      screenshot: 'finding.png',
+    }));
+    const result = createResult({
+      artifactDirectory,
+      id: 'real-template-dynamic',
+      steps,
+      screenshots: ['finding.png'],
+      consoleErrors: [],
+      networkErrors: [],
+    });
+
+    let outputPath: string;
+    try {
+      outputPath = await writeOfficeReport(result, REAL_EEM_TEMPLATE_PATH);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return;
+      }
+      throw error;
+    }
+
+    const output = new AdmZip(outputPath);
+    expect(output.getEntry('ppt/slides/slide14.xml')).toBeTruthy();
+    expect(output.readAsText('ppt/slides/slide14.xml')).toContain('실제 양식 동적 테스트 13');
+    expect(output.readAsText('ppt/_rels/presentation.xml.rels')).toContain('Target="slides/slide14.xml"');
+    expect(output.readAsText('[Content_Types].xml')).toContain('PartName="/ppt/slides/slide14.xml"');
+    expect(output.readAsText('ppt/slides/_rels/slide14.xml.rels')).not.toContain('/notesSlide');
+    expect(output.getEntry('ppt/media/qantra-screenshot-13.png')).toBeTruthy();
+    expect(output.readAsText('docProps/app.xml')).toContain('<Slides>14</Slides>');
   });
 });
 
@@ -201,7 +284,7 @@ function createEvidencePptxTemplate(filePath: string): void {
     entries.push([`ppt/slides/slide${slideNumber}.xml`, createEvidenceSlideXml(slideNumber)]);
     entries.push([
       `ppt/slides/_rels/slide${slideNumber}.xml.rels`,
-      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout2.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/example-${slideNumber}.png"/></Relationships>`,
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout2.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/example-${slideNumber}.png"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide${slideNumber}.xml"/></Relationships>`,
     ]);
     entries.push([`ppt/media/example-${slideNumber}.png`, 'example']);
   }

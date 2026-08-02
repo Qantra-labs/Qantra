@@ -13,7 +13,7 @@ const PPTX_IMAGE_RELATIONSHIP =
 const UI_UX_COLOR = '7030A0';
 const ERROR_COLOR = 'FF0000';
 const BODY_SLIDE_START = 2;
-const BODY_SLIDE_END = 12;
+const SLIDE_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.slide+xml';
 
 const TOKENS = [
   'TITLE',
@@ -158,7 +158,8 @@ interface PptxFinding {
 async function renderEvidencePptxTemplate(zip: AdmZip, result: QaTestResult): Promise<void> {
   updateCoverSlide(zip, result);
 
-  const findings = buildPptxFindings(result).slice(0, BODY_SLIDE_END - BODY_SLIDE_START + 1);
+  const findings = buildPptxFindings(result);
+  ensureBodySlideCapacity(zip, findings.length);
   for (const [findingIndex, finding] of findings.entries()) {
     const slideNumber = BODY_SLIDE_START + findingIndex;
     const slideName = `ppt/slides/slide${slideNumber}.xml`;
@@ -179,6 +180,7 @@ async function renderEvidencePptxTemplate(zip: AdmZip, result: QaTestResult): Pr
   }
 
   pruneUnusedBodySlides(zip, findings.length);
+  updateSlideCountMetadata(zip, findings.length + 1);
 }
 
 function isEvidencePptxTemplate(zip: AdmZip): boolean {
@@ -400,10 +402,9 @@ async function replaceSlideImage(
 
 function pruneUnusedBodySlides(zip: AdmZip, usedFindingCount: number): void {
   const keepThroughSlide = BODY_SLIDE_START + Math.max(usedFindingCount, 1) - 1;
-  const removeSlideNumbers = Array.from(
-    { length: BODY_SLIDE_END - BODY_SLIDE_START + 1 },
-    (_, index) => BODY_SLIDE_START + index,
-  ).filter((slideNumber) => slideNumber > keepThroughSlide);
+  const removeSlideNumbers = getSlideNumbers(zip).filter(
+    (slideNumber) => slideNumber >= BODY_SLIDE_START && slideNumber > keepThroughSlide,
+  );
 
   if (removeSlideNumbers.length === 0) {
     return;
@@ -449,6 +450,110 @@ function pruneUnusedBodySlides(zip: AdmZip, usedFindingCount: number): void {
     deleteZipEntry(zip, `ppt/notesSlides/notesSlide${slideNumber}.xml`);
     deleteZipEntry(zip, `ppt/notesSlides/_rels/notesSlide${slideNumber}.xml.rels`);
   }
+
+  removeContentTypeOverrides(zip, removeSlideNumbers);
+}
+
+function ensureBodySlideCapacity(zip: AdmZip, requiredFindingCount: number): void {
+  const requiredLastSlide = BODY_SLIDE_START + Math.max(requiredFindingCount, 1) - 1;
+  const slideNumbers = getSlideNumbers(zip);
+  const sourceSlideNumber = Math.max(...slideNumbers.filter((slideNumber) => slideNumber >= BODY_SLIDE_START));
+  if (!Number.isFinite(sourceSlideNumber) || requiredLastSlide <= sourceSlideNumber) {
+    return;
+  }
+
+  const sourceSlide = zip.readAsText(`ppt/slides/slide${sourceSlideNumber}.xml`);
+  const sourceRelationships = zip.readAsText(`ppt/slides/_rels/slide${sourceSlideNumber}.xml.rels`);
+  if (!sourceSlide || !sourceRelationships) {
+    throw new Error('EEM 결과서의 본문 슬라이드를 복제할 수 없습니다.');
+  }
+
+  let presentation = zip.readAsText('ppt/presentation.xml');
+  let presentationRelationships = zip.readAsText('ppt/_rels/presentation.xml.rels');
+  let contentTypes = zip.readAsText('[Content_Types].xml');
+  if (!presentation || !presentationRelationships || !contentTypes) {
+    throw new Error('EEM 결과서의 PowerPoint 관계 정보를 찾을 수 없습니다.');
+  }
+
+  let nextSlideId = nextPresentationSlideId(presentation);
+  for (let slideNumber = sourceSlideNumber + 1; slideNumber <= requiredLastSlide; slideNumber += 1) {
+    const relationshipId = nextRelationshipId(presentationRelationships);
+    zip.addFile(`ppt/slides/slide${slideNumber}.xml`, Buffer.from(sourceSlide, 'utf8'));
+    zip.addFile(
+      `ppt/slides/_rels/slide${slideNumber}.xml.rels`,
+      Buffer.from(removeNotesSlideRelationship(sourceRelationships), 'utf8'),
+    );
+
+    presentationRelationships = presentationRelationships.replace(
+      '</Relationships>',
+      `<Relationship Id="${relationshipId}" Type="${PPTX_SLIDE_RELATIONSHIP}" Target="slides/slide${slideNumber}.xml"/></Relationships>`,
+    );
+    presentation = presentation.replace(
+      '</p:sldIdLst>',
+      `<p:sldId id="${nextSlideId}" r:id="${relationshipId}"/></p:sldIdLst>`,
+    );
+    contentTypes = addSlideContentType(contentTypes, slideNumber);
+    nextSlideId += 1;
+  }
+
+  zip.updateFile('ppt/presentation.xml', Buffer.from(presentation, 'utf8'));
+  zip.updateFile('ppt/_rels/presentation.xml.rels', Buffer.from(presentationRelationships, 'utf8'));
+  zip.updateFile('[Content_Types].xml', Buffer.from(contentTypes, 'utf8'));
+}
+
+function getSlideNumbers(zip: AdmZip): number[] {
+  return zip
+    .getEntries()
+    .map((entry) => entry.entryName.match(/^ppt\/slides\/slide(\d+)\.xml$/)?.[1])
+    .filter((slideNumber): slideNumber is string => Boolean(slideNumber))
+    .map(Number)
+    .sort((left, right) => left - right);
+}
+
+function nextPresentationSlideId(presentationXml: string): number {
+  const ids = [...presentationXml.matchAll(/<p:sldId\b[^>]*\bid="(\d+)"/g)].map((match) => Number(match[1]));
+  return Math.max(255, ...ids) + 1;
+}
+
+function removeNotesSlideRelationship(relationshipsXml: string): string {
+  return relationshipsXml.replace(
+    /<Relationship\b(?=[^>]*Type="[^"]*\/notesSlide")(?=[^>]*Target="[^"]+")[^>]*\/>/g,
+    '',
+  );
+}
+
+function addSlideContentType(contentTypesXml: string, slideNumber: number): string {
+  const partName = `/ppt/slides/slide${slideNumber}.xml`;
+  if (contentTypesXml.includes(`PartName="${partName}"`)) {
+    return contentTypesXml;
+  }
+  return contentTypesXml.replace(
+    '</Types>',
+    `<Override PartName="${partName}" ContentType="${SLIDE_CONTENT_TYPE}"/></Types>`,
+  );
+}
+
+function removeContentTypeOverrides(zip: AdmZip, slideNumbers: number[]): void {
+  const contentTypes = zip.readAsText('[Content_Types].xml');
+  if (!contentTypes) {
+    return;
+  }
+
+  const removed = new Set(slideNumbers);
+  const updated = contentTypes.replace(/<Override\b[^>]*PartName="([^"]+)"[^>]*\/>/g, (override, partName: string) => {
+    const match = partName.match(/^\/ppt\/(?:slides\/slide|notesSlides\/notesSlide)(\d+)\.xml$/);
+    return match && removed.has(Number(match[1])) ? '' : override;
+  });
+  zip.updateFile('[Content_Types].xml', Buffer.from(updated, 'utf8'));
+}
+
+function updateSlideCountMetadata(zip: AdmZip, slideCount: number): void {
+  const appProperties = zip.readAsText('docProps/app.xml');
+  if (!appProperties) {
+    return;
+  }
+  const updated = appProperties.replace(/<Slides>\d+<\/Slides>/, `<Slides>${slideCount}</Slides>`);
+  zip.updateFile('docProps/app.xml', Buffer.from(updated, 'utf8'));
 }
 
 function deleteZipEntry(zip: AdmZip, entryName: string): void {
