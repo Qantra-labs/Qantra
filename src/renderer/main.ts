@@ -1,8 +1,13 @@
 import type { QaTestResult, RunProgress, RunRequest, TestStatus } from '../shared/contracts';
 
 type PhaseTone = 'idle' | 'active' | 'success' | 'danger';
+type WorkspaceView = 'runner' | 'report';
 
 const form = element<HTMLFormElement>('qa-form');
+const workspaceEyebrow = element<HTMLParagraphElement>('workspace-eyebrow');
+const workspaceTitle = element<HTMLHeadingElement>('workspace-title');
+const viewButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-view]'));
+const viewPanels = Array.from(document.querySelectorAll<HTMLElement>('[data-view-panel]'));
 const targetUrlInput = element<HTMLInputElement>('target-url');
 const serviceAccountIdInput = element<HTMLInputElement>('service-account-id');
 const serviceAccountPasswordInput = element<HTMLInputElement>('service-account-password');
@@ -43,6 +48,15 @@ initialize();
 function initialize(): void {
   unsubscribeProgress = window.qantra.onProgress(handleProgress);
 
+  for (const button of viewButtons) {
+    button.addEventListener('click', () => {
+      const view = button.dataset.view;
+      if (view === 'runner' || view === 'report') {
+        switchView(view);
+      }
+    });
+  }
+
   selectTemplateButton.addEventListener('click', () => {
     void chooseTemplate();
   });
@@ -67,6 +81,7 @@ function initialize(): void {
   });
 
   setRunTone('idle', 'Ready');
+  switchView('runner');
   addProgressItem({ phase: 'planning', message: '테스트 요청을 기다리는 중입니다.' });
 }
 
@@ -119,6 +134,7 @@ async function runQaTest(): Promise<void> {
   }
 
   setBusy(true, '테스트 실행 중');
+  switchView('runner');
   resetResult();
   resetProgress();
   setRunTone('active', 'Running');
@@ -145,6 +161,7 @@ async function runQaTest(): Promise<void> {
     const result = await window.qantra.runTest(request);
 
     renderResult(result);
+    switchView('report');
     setRunTone(result.status === 'PASS' ? 'success' : 'danger', result.status);
     setFormMessage(result.status === 'PASS' ? '테스트가 PASS로 완료되었습니다.' : '검토가 필요한 결과가 생성되었습니다.');
   } catch (error) {
@@ -156,6 +173,27 @@ async function runQaTest(): Promise<void> {
     credentialRedactions = [];
     setBusy(false);
   }
+}
+
+function switchView(view: WorkspaceView): void {
+  for (const button of viewButtons) {
+    const isActive = button.dataset.view === view;
+    button.classList.toggle('side-nav__item--active', isActive);
+    if (isActive) {
+      button.setAttribute('aria-current', 'page');
+    } else {
+      button.removeAttribute('aria-current');
+    }
+  }
+
+  for (const panel of viewPanels) {
+    const isActive = panel.dataset.viewPanel === view;
+    panel.hidden = !isActive;
+    panel.classList.toggle('workspace-view--active', isActive);
+  }
+
+  workspaceEyebrow.textContent = view === 'runner' ? 'Desktop QA Agent' : 'QA Evidence & Report';
+  workspaceTitle.textContent = view === 'runner' ? '웹 서비스 테스트 실행' : '테스트 결과 보고서';
 }
 
 async function openArtifacts(): Promise<void> {

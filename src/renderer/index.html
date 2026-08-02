@@ -22,14 +22,14 @@
         </div>
 
         <nav class="side-nav" aria-label="Primary">
-          <a class="side-nav__item side-nav__item--active" href="#run-panel">
+          <button class="side-nav__item side-nav__item--active" type="button" data-view="runner" aria-current="page">
             <span class="nav-icon" aria-hidden="true"></span>
             Test Runner
-          </a>
-          <a class="side-nav__item" href="#result-panel">
+          </button>
+          <button class="side-nav__item" type="button" data-view="report">
             <span class="nav-icon nav-icon--report" aria-hidden="true"></span>
             Result Report
-          </a>
+          </button>
         </nav>
 
         <div class="agent-card">
@@ -44,16 +44,17 @@
       <section class="workspace" aria-label="QA automation workspace">
         <header class="workspace-header">
           <div>
-            <p class="eyebrow">Desktop QA Agent</p>
-            <h2>웹 서비스 테스트 실행</h2>
+            <p id="workspace-eyebrow" class="eyebrow">Desktop QA Agent</p>
+            <h2 id="workspace-title">웹 서비스 테스트 실행</h2>
           </div>
           <div class="run-state" role="status" aria-live="polite">
             <span id="run-state-label">Ready</span>
           </div>
         </header>
 
-        <div class="content-grid">
-          <section id="run-panel" class="panel run-panel" aria-labelledby="run-title">
+        <div id="runner-view" class="workspace-view workspace-view--active" data-view-panel="runner">
+          <div class="content-grid">
+            <section id="run-panel" class="panel run-panel" aria-labelledby="run-title">
             <div class="panel-heading">
               <div>
                 <p class="eyebrow">Scenario Input</p>
@@ -152,9 +153,9 @@
                 <p id="form-message" class="form-message" role="status" aria-live="polite"></p>
               </div>
             </form>
-          </section>
+            </section>
 
-          <section class="panel progress-panel" aria-labelledby="progress-title">
+            <section class="panel progress-panel" aria-labelledby="progress-title">
             <div class="panel-heading">
               <div>
                 <p class="eyebrow">Agent Flow</p>
@@ -166,10 +167,12 @@
               <div id="progress-bar" class="progress-track__bar"></div>
             </div>
             <ol id="progress-list" class="progress-list" aria-live="polite"></ol>
-          </section>
+            </section>
+          </div>
         </div>
 
-        <section id="result-panel" class="panel result-panel" aria-labelledby="result-title">
+        <div id="report-view" class="workspace-view" data-view-panel="report" hidden>
+          <section id="result-panel" class="panel result-panel" aria-labelledby="result-title">
           <div class="panel-heading">
             <div>
               <p class="eyebrow">Execution Result</p>
@@ -229,7 +232,8 @@
               <ul id="screenshots-list" class="screenshots-list"></ul>
             </section>
           </div>
-        </section>
+          </section>
+        </div>
       </section>
     </main>
 
