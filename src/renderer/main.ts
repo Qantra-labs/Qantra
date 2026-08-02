@@ -1,4 +1,4 @@
-import type { QaTestResult, RunProgress, RunRequest, TestStatus } from '../shared/contracts';
+import type { CoverageSummaryV1, QaTestResult, RunProgress, RunRequest, SkipCodeV1, TestStatus } from '../shared/contracts';
 
 type PhaseTone = 'idle' | 'active' | 'success' | 'danger';
 type WorkspaceView = 'runner' | 'report';
@@ -31,6 +31,16 @@ const statusBadge = element<HTMLDivElement>('status-badge');
 const resultTitleText = element<HTMLElement>('result-title-text');
 const resultMeta = element<HTMLSpanElement>('result-meta');
 const severityValue = element<HTMLElement>('severity-value');
+const coverageSummary = element<HTMLElement>('coverage-summary');
+const coveragePercent = element<HTMLElement>('coverage-percent');
+const coverageDiscovered = element<HTMLElement>('coverage-discovered');
+const coverageSafeExecutable = element<HTMLElement>('coverage-safe-executable');
+const coverageExecuted = element<HTMLElement>('coverage-executed');
+const coverageFailed = element<HTMLElement>('coverage-failed');
+const coverageSkipped = element<HTMLElement>('coverage-skipped');
+const coverageUnreachable = element<HTMLElement>('coverage-unreachable');
+const coverageLooped = element<HTMLElement>('coverage-looped');
+const coverageSkipReasons = element<HTMLDivElement>('coverage-skip-reasons');
 const stepResults = element<HTMLOListElement>('step-results');
 const expectedText = element<HTMLElement>('expected-text');
 const actualText = element<HTMLElement>('actual-text');
@@ -231,7 +241,9 @@ function renderResult(result: QaTestResult): void {
   resultMeta.textContent = redactCredentials(`${result.url} · ${formatDuration(result.durationMs)} · ${formatDateTime(result.finishedAt)}`);
   severityValue.textContent = result.severity;
   expectedText.textContent = redactCredentials(result.expected);
-  actualText.textContent = redactCredentials(formatActualWithExplorer(result));
+  const coverage = normalizeCoverage(result);
+  actualText.textContent = redactCredentials(formatActualWithExplorer(result, coverage));
+  renderCoverageSummary(coverage);
 
   replaceList(stepResults, result.steps, (step) => {
     const item = document.createElement('li');
@@ -291,6 +303,7 @@ function resetResult(): void {
   openArtifactsButton.disabled = true;
   emptyResult.hidden = false;
   resultContent.hidden = true;
+  coverageSummary.hidden = true;
 }
 
 function resetProgress(): void {
@@ -414,17 +427,101 @@ function phaseLabel(phase: RunProgress['phase']): string {
   return labels[phase];
 }
 
-function formatActualWithExplorer(result: QaTestResult): string {
-  if (!result.explorer) {
+function normalizeCoverage(result: QaTestResult): CoverageSummaryV1 | undefined {
+  const coverage = result.explorer?.coverage as Partial<CoverageSummaryV1> | undefined;
+  if (!coverage) {
+    return undefined;
+  }
+
+  return {
+    schemaVersion: coverage.schemaVersion ?? 'coverage-summary.v1',
+    discovered: numericDefault(coverage.discovered),
+    safeExecutable: numericDefault(coverage.safeExecutable),
+    executed: numericDefault(coverage.executed),
+    skipped: numericDefault(coverage.skipped),
+    unreachable: numericDefault(coverage.unreachable),
+    failed: numericDefault(coverage.failed),
+    looped: numericDefault(coverage.looped),
+    coveragePct: numericDefault(coverage.coveragePct),
+    discoveredByType: coverage.discoveredByType ?? {},
+    skippedByCode: coverage.skippedByCode ?? {},
+  };
+}
+
+function numericDefault(value: number | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+function formatActualWithExplorer(result: QaTestResult, coverage: CoverageSummaryV1 | undefined): string {
+  if (!coverage) {
     return result.actual;
   }
 
-  const coverage = result.explorer.coverage;
   return [
     result.actual,
     `자동 탐색 커버리지: ${coverage.coveragePct}%`,
-    `발견 ${coverage.discovered}개 · 실행 ${coverage.executed}개 · 스킵 ${coverage.skipped}개 · 실패 ${coverage.failed}개`,
+    `발견 ${coverage.discovered}개 · 안전 실행 가능 ${coverage.safeExecutable}개 · 실행 ${coverage.executed}개 · 실패 ${coverage.failed}개 · 스킵 ${coverage.skipped}개 · 접근 불가 ${coverage.unreachable}개 · 루프 ${coverage.looped}개`,
   ].join('\n');
+}
+
+function renderCoverageSummary(coverage: CoverageSummaryV1 | undefined): void {
+  if (!coverage) {
+    coverageSummary.hidden = true;
+    return;
+  }
+
+  coverageSummary.hidden = false;
+  coveragePercent.textContent = `${coverage.coveragePct}%`;
+  coverageDiscovered.textContent = formatCount(coverage.discovered);
+  coverageSafeExecutable.textContent = formatCount(coverage.safeExecutable);
+  coverageExecuted.textContent = formatCount(coverage.executed);
+  coverageFailed.textContent = formatCount(coverage.failed);
+  coverageSkipped.textContent = formatCount(coverage.skipped);
+  coverageUnreachable.textContent = formatCount(coverage.unreachable);
+  coverageLooped.textContent = formatCount(coverage.looped);
+  coverageSkipReasons.replaceChildren(...renderSkipReasons(coverage));
+}
+
+function renderSkipReasons(coverage: CoverageSummaryV1): HTMLElement[] {
+  const entries = Object.entries(coverage.skippedByCode).filter((entry): entry is [SkipCodeV1, number] => {
+    const count = entry[1];
+    return typeof count === 'number' && count > 0;
+  });
+
+  if (entries.length === 0) {
+    const item = textElement('p', 'Skipped reasons: none');
+    item.className = 'coverage-skip-reasons__empty';
+    return [item];
+  }
+
+  return entries.map(([code, count]) => {
+    const item = document.createElement('span');
+    item.className = 'coverage-skip-reason';
+    item.textContent = `${skipCodeLabel(code)} ${count}`;
+    return item;
+  });
+}
+
+function skipCodeLabel(code: SkipCodeV1): string {
+  const labels: Record<SkipCodeV1, string> = {
+    SAME_ORIGIN_DENIED: 'Same-origin blocked',
+    DESTRUCTIVE_MUTATION: 'Destructive action',
+    EXTERNAL_NAVIGATION: 'External navigation',
+    FILE_UPLOAD: 'File upload',
+    DOWNLOAD: 'Download',
+    LOGOUT: 'Logout',
+    ACCOUNT_SECURITY_CHANGE: 'Account security change',
+    AUTH_CHALLENGE: 'Auth challenge',
+    LOOP_DETECTED: 'Loop detected',
+    BUDGET_EXHAUSTED: 'Budget exhausted',
+    UNREACHABLE: 'Unreachable',
+    REDACTED_SECRET: 'Credential redacted',
+  };
+  return labels[code];
+}
+
+function formatCount(value: number): string {
+  return new Intl.NumberFormat('ko-KR').format(value);
 }
 
 function formatDuration(durationMs: number): string {
