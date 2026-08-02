@@ -2,7 +2,7 @@ import AdmZip from 'adm-zip';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { QaTestResult } from '../shared/contracts.js';
+import type { FunctionFindingV1, QaTestResult } from '../shared/contracts.js';
 
 const SUPPORTED_TEMPLATE_EXTENSIONS = new Set(['.pptx', '.docx', '.xlsx']);
 const POWERPOINT_EXTENSION = '.pptx';
@@ -307,35 +307,9 @@ function buildPptxFindings(result: QaTestResult): PptxFinding[] {
   const lastStep = result.steps.at(-1);
   const explorerContext = formatPptxExplorerContext(result);
   const explorerFindings =
-    result.explorer?.findings?.map<PptxFinding>((finding, index) => {
-      const kind: PptxFindingKind =
-        finding.status === 'failed' ? 'error' : finding.status === 'skipped' || finding.status === 'unreachable' ? 'uiux' : 'pass';
-      const statusLabel =
-        finding.status === 'executed'
-          ? '기능 실행 완료'
-          : finding.status === 'failed'
-          ? '기능 실행 실패'
-          : finding.status === 'unreachable'
-          ? '도달 불가'
-          : '안전 정책으로 실행 제외';
-      return {
-        kind,
-        title: `${formatBreadcrumbPath(undefined, finding.pageUrl ?? result.url)} > ${finding.label} > [QC 권한 계정]`,
-        problem:
-          kind === 'pass'
-            ? `${statusLabel}: ${finding.label}`
-            : `${statusLabel}: ${finding.label} (${finding.skipCode ?? finding.mutationClass})`,
-        action:
-          kind === 'pass'
-            ? appendExplorerContext(finding.decisionReason, explorerContext)
-            : appendExplorerContext(
-                `${finding.decisionReason} 동일 출처: ${finding.sameOrigin ? '예' : '아니오'}`,
-                explorerContext,
-              ),
-        screenshot: finding.screenshot ?? result.screenshots[index] ?? result.screenshots[0],
-        pageUrl: finding.pageUrl,
-      };
-    }) ?? [];
+    result.explorer?.findings?.map<PptxFinding>((finding, index) =>
+      buildExplorerPptxFinding(result, finding, index, explorerContext),
+    ) ?? [];
 
   if (explorerFindings.length > 0) {
     return explorerFindings;
@@ -392,6 +366,53 @@ function buildPptxFindings(result: QaTestResult): PptxFinding[] {
       breadcrumb: lastStep?.breadcrumb,
     },
   ];
+}
+
+function buildExplorerPptxFinding(
+  result: QaTestResult,
+  finding: FunctionFindingV1,
+  index: number,
+  explorerContext: string,
+): PptxFinding {
+  const kind = explorerFindingKind(finding.status);
+  const statusLabel = explorerFindingStatusLabel(finding.status);
+  return {
+    kind,
+    title: `${formatBreadcrumbPath(undefined, finding.pageUrl ?? result.url)} > ${finding.label} > [QC 권한 계정]`,
+    problem:
+      kind === 'pass'
+        ? `${statusLabel}: ${finding.label}`
+        : `${statusLabel}: ${finding.label} (${finding.skipCode ?? finding.mutationClass})`,
+    action:
+      kind === 'pass'
+        ? appendExplorerContext(finding.decisionReason, explorerContext)
+        : appendExplorerContext(`${finding.decisionReason} 동일 출처: ${finding.sameOrigin ? '예' : '아니오'}`, explorerContext),
+    screenshot: finding.screenshot ?? result.screenshots[index] ?? result.screenshots[0],
+    pageUrl: finding.pageUrl,
+  };
+}
+
+function explorerFindingKind(status: FunctionFindingV1['status']): PptxFindingKind {
+  if (status === 'failed') {
+    return 'error';
+  }
+  if (status === 'skipped' || status === 'unreachable') {
+    return 'uiux';
+  }
+  return 'pass';
+}
+
+function explorerFindingStatusLabel(status: FunctionFindingV1['status']): string {
+  if (status === 'executed') {
+    return '기능 실행 완료';
+  }
+  if (status === 'failed') {
+    return '기능 실행 실패';
+  }
+  if (status === 'unreachable') {
+    return '도달 불가';
+  }
+  return '안전 정책으로 실행 제외';
 }
 
 function appendExplorerContext(action: string, explorerContext: string): string {
@@ -516,8 +537,17 @@ function replaceParagraphText(paragraphXml: string, text: string): string {
 }
 
 function applyFindingAccent(slideXml: string, kind: PptxFindingKind): string {
-  const color = kind === 'pass' ? PASS_COLOR : kind === 'uiux' ? UI_UX_COLOR : ERROR_COLOR;
-  return slideXml.replace(/<a:srgbClr val="(?:7030A0|FF0000|2E7D32)"\/>/g, `<a:srgbClr val="${color}"/>`);
+  return slideXml.replace(/<a:srgbClr val="(?:7030A0|FF0000|2E7D32)"\/>/g, `<a:srgbClr val="${findingAccentColor(kind)}"/>`);
+}
+
+function findingAccentColor(kind: PptxFindingKind): string {
+  if (kind === 'pass') {
+    return PASS_COLOR;
+  }
+  if (kind === 'uiux') {
+    return UI_UX_COLOR;
+  }
+  return ERROR_COLOR;
 }
 
 function extractDrawingText(xml: string): string {

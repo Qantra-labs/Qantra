@@ -223,7 +223,7 @@ async function openArtifacts(): Promise<void> {
 
 function handleProgress(progress: RunProgress): void {
   const label = progress.phase === 'completed' ? 'Completed' : progress.phase;
-  setRunTone(progress.phase === 'failed' ? 'danger' : progress.phase === 'completed' ? 'success' : 'active', label);
+  setRunTone(progressTone(progress.phase), label);
   agentState.textContent = redactCredentials(progress.message);
   addProgressItem(progress);
   updateProgressMeter(progress);
@@ -371,6 +371,16 @@ function toggleServicePasswordVisibility(): void {
 function setRunTone(tone: PhaseTone, label: string): void {
   runStateLabel.textContent = label;
   runStateLabel.parentElement?.setAttribute('data-tone', tone);
+}
+
+function progressTone(phase: RunProgress['phase']): PhaseTone {
+  if (phase === 'failed') {
+    return 'danger';
+  }
+  if (phase === 'completed') {
+    return 'success';
+  }
+  return 'active';
 }
 
 function setFormMessage(message: string, isError = false): void {

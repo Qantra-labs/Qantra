@@ -336,18 +336,7 @@ async function discoverCurrentPage(
       const selectorHint =
         testId ? `[data-testid="${escapeAttribute(testId)}"]` : id || roleSelector(role, text) || attributeSelector(tag, element) || cssPath(element);
       const inputType = element.type || undefined;
-      const actionType =
-        inputType?.toLowerCase() === 'submit'
-          ? 'submit'
-          : tag === 'a' || role === 'link'
-          ? 'navigate'
-          : tag === 'input' || tag === 'textarea' || tag === 'select' || element.isContentEditable
-          ? 'fill'
-          : role === 'checkbox' || role === 'switch'
-          ? 'toggle'
-          : element.getAttribute('role') === 'tab'
-          ? 'open'
-          : 'click';
+      const actionType = inferActionType(element, tag, role, inputType);
       return {
         label: text || element.getAttribute('name') || element.getAttribute('placeholder') || selectorHint,
         selectorHint,
@@ -387,6 +376,30 @@ async function discoverCurrentPage(
         return 'textbox';
       }
       return '';
+    }
+
+    function inferActionType(
+      element: HTMLElement & { type?: string },
+      tag: string,
+      role: string,
+      inputType: string | undefined,
+    ): DomCandidate['actionType'] {
+      if (inputType?.toLowerCase() === 'submit') {
+        return 'submit';
+      }
+      if (tag === 'a' || role === 'link') {
+        return 'navigate';
+      }
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || element.isContentEditable) {
+        return 'fill';
+      }
+      if (role === 'checkbox' || role === 'switch') {
+        return 'toggle';
+      }
+      if (element.getAttribute('role') === 'tab') {
+        return 'open';
+      }
+      return 'click';
     }
 
     function roleSelector(role: string, name: string): string {
