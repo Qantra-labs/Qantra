@@ -1,0 +1,410 @@
+import type { QaTestResult, RunProgress, RunRequest, TestStatus } from '../shared/contracts';
+
+type PhaseTone = 'idle' | 'active' | 'success' | 'danger';
+
+const form = element<HTMLFormElement>('qa-form');
+const targetUrlInput = element<HTMLInputElement>('target-url');
+const serviceAccountIdInput = element<HTMLInputElement>('service-account-id');
+const serviceAccountPasswordInput = element<HTMLInputElement>('service-account-password');
+const toggleServicePasswordButton = element<HTMLButtonElement>('toggle-service-password');
+const purposeInput = element<HTMLTextAreaElement>('test-purpose');
+const templateInput = element<HTMLInputElement>('template-path');
+const outputInput = element<HTMLInputElement>('output-directory');
+const selectTemplateButton = element<HTMLButtonElement>('select-template');
+const selectOutputButton = element<HTMLButtonElement>('select-output');
+const runButton = element<HTMLButtonElement>('run-test');
+const formMessage = element<HTMLParagraphElement>('form-message');
+const agentState = element<HTMLSpanElement>('agent-state');
+const runStateLabel = element<HTMLSpanElement>('run-state-label');
+const progressCount = element<HTMLSpanElement>('progress-count');
+const progressBar = element<HTMLDivElement>('progress-bar');
+const progressList = element<HTMLOListElement>('progress-list');
+const emptyResult = element<HTMLDivElement>('empty-result');
+const resultContent = element<HTMLDivElement>('result-content');
+const openArtifactsButton = element<HTMLButtonElement>('open-artifacts');
+const statusBadge = element<HTMLDivElement>('status-badge');
+const resultTitleText = element<HTMLElement>('result-title-text');
+const resultMeta = element<HTMLSpanElement>('result-meta');
+const severityValue = element<HTMLElement>('severity-value');
+const stepResults = element<HTMLOListElement>('step-results');
+const expectedText = element<HTMLElement>('expected-text');
+const actualText = element<HTMLElement>('actual-text');
+const reproductionList = element<HTMLOListElement>('reproduction-list');
+const consoleErrors = element<HTMLUListElement>('console-errors');
+const networkErrors = element<HTMLUListElement>('network-errors');
+const screenshotsList = element<HTMLUListElement>('screenshots-list');
+
+let currentArtifactDirectory: string | null = null;
+let unsubscribeProgress: (() => void) | null = null;
+let credentialRedactions: readonly string[] = [];
+
+initialize();
+
+function initialize(): void {
+  unsubscribeProgress = window.qantra.onProgress(handleProgress);
+
+  selectTemplateButton.addEventListener('click', () => {
+    void chooseTemplate();
+  });
+
+  selectOutputButton.addEventListener('click', () => {
+    void chooseOutputDirectory();
+  });
+
+  toggleServicePasswordButton.addEventListener('click', toggleServicePasswordVisibility);
+
+  openArtifactsButton.addEventListener('click', () => {
+    void openArtifacts();
+  });
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void runQaTest();
+  });
+
+  window.addEventListener('beforeunload', () => {
+    unsubscribeProgress?.();
+  });
+
+  setRunTone('idle', 'Ready');
+  addProgressItem({ phase: 'planning', message: '테스트 요청을 기다리는 중입니다.' });
+}
+
+async function chooseTemplate(): Promise<void> {
+  setBusy(true, '템플릿 선택 중');
+  try {
+    const selectedPath = await window.qantra.selectTemplate();
+    if (selectedPath) {
+      templateInput.value = selectedPath;
+      setFormMessage('템플릿이 선택되었습니다.');
+    }
+  } catch (error) {
+    setFormMessage(toErrorMessage(error), true);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function chooseOutputDirectory(): Promise<void> {
+  setBusy(true, '산출물 위치 선택 중');
+  try {
+    const selectedPath = await window.qantra.selectOutputDirectory();
+    if (selectedPath) {
+      outputInput.value = selectedPath;
+      setFormMessage('산출물 폴더가 선택되었습니다.');
+    }
+  } catch (error) {
+    setFormMessage(toErrorMessage(error), true);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function runQaTest(): Promise<void> {
+  const url = targetUrlInput.value.trim();
+  const purpose = purposeInput.value.trim();
+  const username = serviceAccountIdInput.value.trim();
+  const password = serviceAccountPasswordInput.value;
+  credentialRedactions = username && password ? [username, password] : [];
+
+  if (!url || !purpose) {
+    setFormMessage('URL과 테스트 목적을 입력하세요.', true);
+    credentialRedactions = [];
+    return;
+  }
+  if (Boolean(username) !== Boolean(password)) {
+    setFormMessage('서비스 계정을 사용하려면 ID와 PW를 모두 입력하세요.', true);
+    credentialRedactions = [];
+    return;
+  }
+
+  setBusy(true, '테스트 실행 중');
+  resetResult();
+  resetProgress();
+  setRunTone('active', 'Running');
+  setFormMessage('AI QA Agent가 테스트를 시작했습니다.');
+
+  try {
+    const request: RunRequest = {
+      url,
+      purpose,
+    };
+    const templatePath = optionalValue(templateInput.value);
+    const outputDirectory = optionalValue(outputInput.value);
+
+    if (templatePath) {
+      request.templatePath = templatePath;
+    }
+    if (outputDirectory) {
+      request.variables = { outputDirectory };
+    }
+    if (username && password) {
+      request.credentials = { username, password };
+    }
+
+    const result = await window.qantra.runTest(request);
+
+    renderResult(result);
+    setRunTone(result.status === 'PASS' ? 'success' : 'danger', result.status);
+    setFormMessage(result.status === 'PASS' ? '테스트가 PASS로 완료되었습니다.' : '검토가 필요한 결과가 생성되었습니다.');
+  } catch (error) {
+    setRunTone('danger', 'ERROR');
+    setFormMessage(toErrorMessage(error), true);
+    addProgressItem({ phase: 'failed', message: toErrorMessage(error) });
+  } finally {
+    serviceAccountPasswordInput.value = '';
+    credentialRedactions = [];
+    setBusy(false);
+  }
+}
+
+async function openArtifacts(): Promise<void> {
+  if (!currentArtifactDirectory) {
+    return;
+  }
+
+  openArtifactsButton.disabled = true;
+  try {
+    await window.qantra.revealArtifact(currentArtifactDirectory);
+  } catch (error) {
+    setFormMessage(toErrorMessage(error), true);
+  } finally {
+    openArtifactsButton.disabled = false;
+  }
+}
+
+function handleProgress(progress: RunProgress): void {
+  const label = progress.phase === 'completed' ? 'Completed' : progress.phase;
+  setRunTone(progress.phase === 'failed' ? 'danger' : progress.phase === 'completed' ? 'success' : 'active', label);
+  agentState.textContent = redactCredentials(progress.message);
+  addProgressItem(progress);
+  updateProgressMeter(progress);
+}
+
+function renderResult(result: QaTestResult): void {
+  currentArtifactDirectory = result.artifactDirectory;
+  openArtifactsButton.disabled = !result.artifactDirectory;
+  emptyResult.hidden = true;
+  resultContent.hidden = false;
+
+  statusBadge.textContent = result.status;
+  statusBadge.className = `status-badge status-badge--${result.status.toLowerCase()}`;
+  resultTitleText.textContent = redactCredentials(result.title);
+  resultMeta.textContent = redactCredentials(`${result.url} · ${formatDuration(result.durationMs)} · ${formatDateTime(result.finishedAt)}`);
+  severityValue.textContent = result.severity;
+  expectedText.textContent = redactCredentials(result.expected);
+  actualText.textContent = redactCredentials(result.actual);
+
+  replaceList(stepResults, result.steps, (step) => {
+    const item = document.createElement('li');
+    item.className = `step-card step-card--${step.status.toLowerCase()}`;
+
+    const header = document.createElement('div');
+    header.className = 'step-card__header';
+    header.append(textElement('strong', redactCredentials(`${step.index}. ${step.description}`)));
+    header.append(statusPill(step.status));
+
+    const meta = textElement('span', redactCredentials(`${step.action} · ${formatDuration(step.durationMs)}`));
+    meta.className = 'muted-line';
+
+    item.append(header, meta);
+    if (step.error) {
+      const errorText = textElement('p', redactCredentials(step.error));
+      errorText.className = 'error-text';
+      item.append(errorText);
+    }
+    if (step.screenshot) {
+      const screenshotText = textElement('p', redactCredentials(`Screenshot: ${step.screenshot}`));
+      screenshotText.className = 'muted-line';
+      item.append(screenshotText);
+    }
+    return item;
+  });
+
+  replaceList(reproductionList, result.reproductionSteps, (step) => textElement('li', redactCredentials(step)));
+  replaceList(consoleErrors, result.consoleErrors, (error) => {
+    const item = document.createElement('li');
+    item.append(
+      textElement('strong', redactCredentials(error.type)),
+      textElement('span', redactCredentials(error.text)),
+      textElement('time', redactCredentials(formatDateTime(error.timestamp))),
+    );
+    return item;
+  });
+  replaceList(networkErrors, result.networkErrors, (error) => {
+    const item = document.createElement('li');
+    const status = error.status ? `${error.status} ${error.statusText ?? ''}`.trim() : error.failure ?? 'Request failed';
+    item.append(
+      textElement('strong', redactCredentials(`${error.method} ${status}`)),
+      textElement('span', redactCredentials(error.url)),
+      textElement('time', redactCredentials(formatDateTime(error.timestamp))),
+    );
+    return item;
+  });
+  replaceList(screenshotsList, result.screenshots, (path) => {
+    const item = document.createElement('li');
+    item.append(textElement('span', redactCredentials(path)));
+    return item;
+  });
+}
+
+function resetResult(): void {
+  currentArtifactDirectory = null;
+  openArtifactsButton.disabled = true;
+  emptyResult.hidden = false;
+  resultContent.hidden = true;
+}
+
+function resetProgress(): void {
+  progressList.replaceChildren();
+  progressBar.style.width = '0%';
+  progressCount.textContent = '0 / 0';
+}
+
+function addProgressItem(progress: Pick<RunProgress, 'phase' | 'message' | 'current' | 'total'>): void {
+  const item = document.createElement('li');
+  item.className = `progress-item progress-item--${progress.phase}`;
+
+  const marker = document.createElement('span');
+  marker.className = 'progress-item__marker';
+  marker.setAttribute('aria-hidden', 'true');
+
+  const body = document.createElement('div');
+  body.append(textElement('strong', phaseLabel(progress.phase)));
+  body.append(textElement('span', redactCredentials(progress.message)));
+
+  item.append(marker, body);
+  progressList.append(item);
+  item.scrollIntoView({ block: 'nearest' });
+}
+
+function updateProgressMeter(progress: RunProgress): void {
+  if (progress.current !== undefined && progress.total !== undefined && progress.total > 0) {
+    const percent = Math.min(100, Math.round((progress.current / progress.total) * 100));
+    progressBar.style.width = `${percent}%`;
+    progressCount.textContent = `${progress.current} / ${progress.total}`;
+    return;
+  }
+
+  if (progress.phase === 'completed') {
+    progressBar.style.width = '100%';
+  }
+}
+
+function setBusy(isBusy: boolean, message?: string): void {
+  form.setAttribute('aria-busy', String(isBusy));
+  runButton.disabled = isBusy;
+  selectTemplateButton.disabled = isBusy;
+  selectOutputButton.disabled = isBusy;
+  toggleServicePasswordButton.disabled = isBusy;
+  targetUrlInput.disabled = isBusy;
+  serviceAccountIdInput.disabled = isBusy;
+  serviceAccountPasswordInput.disabled = isBusy;
+  purposeInput.disabled = isBusy;
+
+  if (message) {
+    agentState.textContent = message;
+  } else if (!isBusy) {
+    agentState.textContent = '대기 중';
+  }
+}
+
+function toggleServicePasswordVisibility(): void {
+  const shouldShow = serviceAccountPasswordInput.type === 'password';
+  serviceAccountPasswordInput.type = shouldShow ? 'text' : 'password';
+  toggleServicePasswordButton.textContent = shouldShow ? '숨김' : '보기';
+  toggleServicePasswordButton.setAttribute('aria-label', shouldShow ? 'PW 숨김' : 'PW 표시');
+  toggleServicePasswordButton.setAttribute('aria-pressed', String(shouldShow));
+}
+
+function setRunTone(tone: PhaseTone, label: string): void {
+  runStateLabel.textContent = label;
+  runStateLabel.parentElement?.setAttribute('data-tone', tone);
+}
+
+function setFormMessage(message: string, isError = false): void {
+  formMessage.textContent = redactCredentials(message);
+  formMessage.dataset.tone = isError ? 'danger' : 'normal';
+}
+
+function statusPill(status: TestStatus): HTMLElement {
+  const pill = textElement('span', status);
+  pill.className = `status-pill status-pill--${status.toLowerCase()}`;
+  return pill;
+}
+
+function replaceList<T>(list: HTMLElement, values: readonly T[], render: (value: T) => HTMLElement): void {
+  if (values.length === 0) {
+    const item = textElement('li', '수집된 항목이 없습니다.');
+    item.className = 'empty-list-item';
+    list.replaceChildren(item);
+    return;
+  }
+
+  list.replaceChildren(...values.map(render));
+}
+
+function element<T extends HTMLElement>(id: string): T {
+  const found = document.getElementById(id);
+  if (!found) {
+    throw new Error(`Missing element: ${id}`);
+  }
+  return found as T;
+}
+
+function textElement<K extends keyof HTMLElementTagNameMap>(tagName: K, text: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tagName);
+  node.textContent = text;
+  return node;
+}
+
+function optionalValue(value: string): string | undefined {
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function phaseLabel(phase: RunProgress['phase']): string {
+  const labels: Record<RunProgress['phase'], string> = {
+    planning: 'Planning',
+    running: 'Running',
+    analyzing: 'Analyzing',
+    reporting: 'Reporting',
+    completed: 'Completed',
+    failed: 'Failed',
+  };
+  return labels[phase];
+}
+
+function formatDuration(durationMs: number): string {
+  if (durationMs < 1000) {
+    return `${durationMs}ms`;
+  }
+  return `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+function formatDateTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  return new Intl.DateTimeFormat('ko-KR', {
+    dateStyle: 'short',
+    timeStyle: 'medium',
+  }).format(date);
+}
+
+function toErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return redactCredentials(error.message);
+  }
+  return '알 수 없는 오류가 발생했습니다.';
+}
+
+function redactCredentials(value: string): string {
+  return credentialRedactions.reduce((redacted, credential) => {
+    if (!credential) {
+      return redacted;
+    }
+    return redacted.split(credential).join('[credential]');
+  }, value);
+}

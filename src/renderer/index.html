@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: file:; connect-src 'self' ws://localhost:5173"
+    />
+    <title>Qantra</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main class="app-shell">
+      <aside class="sidebar" aria-label="Qantra workspace">
+        <div class="brand-block">
+          <div class="brand-mark" aria-hidden="true">Q</div>
+          <div>
+            <h1>Qantra</h1>
+            <p>AI QA Automation Platform</p>
+          </div>
+        </div>
+
+        <nav class="side-nav" aria-label="Primary">
+          <a class="side-nav__item side-nav__item--active" href="#run-panel">
+            <span class="nav-icon" aria-hidden="true"></span>
+            Test Runner
+          </a>
+          <a class="side-nav__item" href="#result-panel">
+            <span class="nav-icon nav-icon--report" aria-hidden="true"></span>
+            Result Report
+          </a>
+        </nav>
+
+        <div class="agent-card">
+          <span class="status-dot" aria-hidden="true"></span>
+          <div>
+            <strong>QA Agent</strong>
+            <span id="agent-state">대기 중</span>
+          </div>
+        </div>
+      </aside>
+
+      <section class="workspace" aria-label="QA automation workspace">
+        <header class="workspace-header">
+          <div>
+            <p class="eyebrow">Desktop QA Agent</p>
+            <h2>웹 서비스 테스트 실행</h2>
+          </div>
+          <div class="run-state" role="status" aria-live="polite">
+            <span id="run-state-label">Ready</span>
+          </div>
+        </header>
+
+        <div class="content-grid">
+          <section id="run-panel" class="panel run-panel" aria-labelledby="run-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Scenario Input</p>
+                <h3 id="run-title">테스트 요청</h3>
+              </div>
+            </div>
+
+            <form id="qa-form" class="qa-form">
+              <div class="field-group">
+                <label for="target-url">웹사이트 URL</label>
+                <input
+                  id="target-url"
+                  name="target-url"
+                  type="url"
+                  inputmode="url"
+                  placeholder="https://example.com"
+                  autocomplete="url"
+                  required
+                />
+              </div>
+
+              <fieldset class="account-section">
+                <legend>서비스 계정(선택)</legend>
+                <div class="field-row">
+                  <div class="field-group">
+                    <label for="service-account-id">ID</label>
+                    <input
+                      id="service-account-id"
+                      name="service-account-id"
+                      type="text"
+                      autocomplete="off"
+                      placeholder="테스트 계정 ID"
+                    />
+                  </div>
+
+                  <div class="field-group">
+                    <label for="service-account-password">PW</label>
+                    <div class="password-field">
+                      <input
+                        id="service-account-password"
+                        name="service-account-password"
+                        type="password"
+                        autocomplete="off"
+                        placeholder="테스트 계정 PW"
+                      />
+                      <button
+                        id="toggle-service-password"
+                        class="button button--secondary password-toggle"
+                        type="button"
+                        aria-label="PW 표시"
+                        aria-controls="service-account-password"
+                        aria-pressed="false"
+                      >
+                        보기
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </fieldset>
+
+              <div class="field-group">
+                <label for="test-purpose">테스트 목적 또는 시나리오</label>
+                <textarea
+                  id="test-purpose"
+                  name="test-purpose"
+                  rows="7"
+                  placeholder="예: 회원가입 테스트. 이메일 인증, 약관 동의, 비밀번호 정책, 가입 완료 화면을 확인한다."
+                  required
+                ></textarea>
+              </div>
+
+              <div class="field-row">
+                <div class="field-group">
+                  <label for="template-path">기존 QA 결과서 또는 결과서 양식</label>
+                  <div class="file-picker">
+                    <input id="template-path" name="template-path" type="text" readonly placeholder="PPTX, DOCX, XLSX 선택" />
+                    <button id="select-template" class="button button--secondary" type="button">선택</button>
+                  </div>
+                  <p class="field-hint">선택한 양식을 바탕으로 실제 PPTX 결과서가 생성됩니다.</p>
+                </div>
+
+                <div class="field-group">
+                  <label for="output-directory">산출물 폴더</label>
+                  <div class="file-picker">
+                    <input id="output-directory" name="output-directory" type="text" readonly placeholder="기본 위치 사용" />
+                    <button id="select-output" class="button button--secondary" type="button">선택</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-actions">
+                <button id="run-test" class="button button--primary" type="submit">
+                  <span class="button-icon" aria-hidden="true"></span>
+                  테스트 실행
+                </button>
+                <p id="form-message" class="form-message" role="status" aria-live="polite"></p>
+              </div>
+            </form>
+          </section>
+
+          <section class="panel progress-panel" aria-labelledby="progress-title">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">Agent Flow</p>
+                <h3 id="progress-title">진행 상황</h3>
+              </div>
+              <span id="progress-count" class="count-label">0 / 0</span>
+            </div>
+            <div class="progress-track" aria-hidden="true">
+              <div id="progress-bar" class="progress-track__bar"></div>
+            </div>
+            <ol id="progress-list" class="progress-list" aria-live="polite"></ol>
+          </section>
+        </div>
+
+        <section id="result-panel" class="panel result-panel" aria-labelledby="result-title">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Execution Result</p>
+              <h3 id="result-title">테스트 결과</h3>
+            </div>
+            <button id="open-artifacts" class="button button--secondary" type="button" disabled>산출물 폴더 열기</button>
+          </div>
+
+          <div id="empty-result" class="empty-state">
+            실행 완료 후 PASS / FAIL 판단, 오류 분석, 스크린샷, 재현 절차가 표시됩니다.
+          </div>
+
+          <div id="result-content" class="result-content" hidden>
+            <div class="summary-strip">
+              <div id="status-badge" class="status-badge">READY</div>
+              <div>
+                <strong id="result-title-text">-</strong>
+                <span id="result-meta">-</span>
+              </div>
+              <div class="severity-box">
+                <span>Severity</span>
+                <strong id="severity-value">-</strong>
+              </div>
+            </div>
+
+            <div class="result-grid">
+              <section class="result-block" aria-labelledby="steps-title">
+                <h4 id="steps-title">Step Results</h4>
+                <ol id="step-results" class="step-results"></ol>
+              </section>
+
+              <section class="result-block" aria-labelledby="analysis-title">
+                <h4 id="analysis-title">Analysis</h4>
+                <dl class="analysis-list">
+                  <dt>Expected</dt>
+                  <dd id="expected-text">-</dd>
+                  <dt>Actual</dt>
+                  <dd id="actual-text">-</dd>
+                </dl>
+                <h5>Reproduction</h5>
+                <ol id="reproduction-list" class="compact-list"></ol>
+              </section>
+
+              <section class="result-block" aria-labelledby="console-title">
+                <h4 id="console-title">Console Errors</h4>
+                <ul id="console-errors" class="evidence-list"></ul>
+              </section>
+
+              <section class="result-block" aria-labelledby="network-title">
+                <h4 id="network-title">Network Errors</h4>
+                <ul id="network-errors" class="evidence-list"></ul>
+              </section>
+            </div>
+
+            <section class="result-block screenshots-block" aria-labelledby="screenshots-title">
+              <h4 id="screenshots-title">Screenshots</h4>
+              <ul id="screenshots-list" class="screenshots-list"></ul>
+            </section>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
