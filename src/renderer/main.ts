@@ -1,4 +1,4 @@
-import type { CoverageSummaryV1, QaTestResult, RunProgress, RunRequest, SkipCodeV1, TestStatus } from '../shared/contracts';
+import type { CoverageSummaryV1, FunctionFindingV1, QaTestResult, RunProgress, RunRequest, SkipCodeV1, TestStatus } from '../shared/contracts';
 
 type PhaseTone = 'idle' | 'active' | 'success' | 'danger';
 type WorkspaceView = 'runner' | 'report';
@@ -41,6 +41,9 @@ const coverageSkipped = element<HTMLElement>('coverage-skipped');
 const coverageUnreachable = element<HTMLElement>('coverage-unreachable');
 const coverageLooped = element<HTMLElement>('coverage-looped');
 const coverageSkipReasons = element<HTMLDivElement>('coverage-skip-reasons');
+const explorerFindings = element<HTMLElement>('explorer-findings');
+const explorerFindingsCount = element<HTMLElement>('explorer-findings-count');
+const explorerFindingsGroups = element<HTMLDivElement>('explorer-findings-groups');
 const stepResults = element<HTMLOListElement>('step-results');
 const expectedText = element<HTMLElement>('expected-text');
 const actualText = element<HTMLElement>('actual-text');
@@ -244,6 +247,7 @@ function renderResult(result: QaTestResult): void {
   const coverage = normalizeCoverage(result);
   actualText.textContent = redactCredentials(formatActualWithExplorer(result, coverage));
   renderCoverageSummary(coverage);
+  renderExplorerFindings(result.explorer?.findings ?? []);
 
   replaceList(stepResults, result.steps, (step) => {
     const item = document.createElement('li');
@@ -304,6 +308,8 @@ function resetResult(): void {
   emptyResult.hidden = false;
   resultContent.hidden = true;
   coverageSummary.hidden = true;
+  explorerFindings.hidden = true;
+  explorerFindingsGroups.replaceChildren();
 }
 
 function resetProgress(): void {
@@ -492,6 +498,108 @@ function renderCoverageSummary(coverage: CoverageSummaryV1 | undefined): void {
   coverageSkipReasons.replaceChildren(...renderSkipReasons(coverage));
 }
 
+function renderExplorerFindings(findings: readonly FunctionFindingV1[]): void {
+  if (findings.length === 0) {
+    explorerFindings.hidden = true;
+    explorerFindingsGroups.replaceChildren();
+    return;
+  }
+
+  explorerFindings.hidden = false;
+  explorerFindingsCount.textContent = `${formatCount(findings.length)} discovered`;
+  explorerFindingsGroups.replaceChildren(
+    ...(['executed', 'failed', 'skipped', 'unreachable'] as const).map((status) => renderExplorerFindingGroup(status, findings)),
+  );
+}
+
+function renderExplorerFindingGroup(status: FunctionFindingV1['status'], findings: readonly FunctionFindingV1[]): HTMLElement {
+  const groupFindings = findings.filter((finding) => finding.status === status);
+  const group = document.createElement('section');
+  group.className = 'explorer-finding-group';
+  group.setAttribute('aria-label', `${explorerFindingStatusLabel(status)} explorer findings`);
+
+  const heading = document.createElement('div');
+  heading.className = 'explorer-finding-group__heading';
+  heading.append(textElement('strong', explorerFindingStatusLabel(status)), textElement('span', formatCount(groupFindings.length)));
+
+  const list = document.createElement('ol');
+  list.className = 'explorer-finding-list';
+
+  if (groupFindings.length === 0) {
+    const empty = textElement('li', 'No findings');
+    empty.className = 'empty-list-item';
+    list.append(empty);
+  } else {
+    list.append(...groupFindings.map(renderExplorerFinding));
+  }
+
+  group.append(heading, list);
+  return group;
+}
+
+function renderExplorerFinding(finding: FunctionFindingV1): HTMLElement {
+  const item = document.createElement('li');
+  item.className = `explorer-finding explorer-finding--${finding.status}`;
+
+  const title = document.createElement('div');
+  title.className = 'explorer-finding__title';
+  title.append(textElement('strong', redactCredentials(finding.label || 'Unnamed finding')), explorerStatusPill(finding.status));
+
+  const context = textElement(
+    'p',
+    redactCredentials(
+      [
+        finding.pageUrl ? `Page ${finding.pageUrl}` : '',
+        mutationClassLabel(finding.mutationClass),
+        finding.sameOrigin ? 'same-origin' : 'cross-origin',
+        `fingerprint ${finding.fingerprint}`,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    ),
+  );
+  context.className = 'explorer-finding__context';
+
+  const decision = textElement('p', redactCredentials(finding.decisionReason));
+  decision.className = 'explorer-finding__decision';
+
+  item.append(title, context, decision);
+
+  if (finding.skipCode) {
+    const code = textElement('span', skipCodeLabel(finding.skipCode));
+    code.className = 'explorer-finding__skip-code';
+    item.append(code);
+  }
+
+  return item;
+}
+
+function explorerStatusPill(status: FunctionFindingV1['status']): HTMLElement {
+  const pill = textElement('span', explorerFindingStatusLabel(status));
+  pill.className = `explorer-status-pill explorer-status-pill--${status}`;
+  return pill;
+}
+
+function explorerFindingStatusLabel(status: FunctionFindingV1['status']): string {
+  const labels: Record<FunctionFindingV1['status'], string> = {
+    executed: 'Executed',
+    failed: 'Failed',
+    skipped: 'Skipped',
+    unreachable: 'Unreachable',
+  };
+  return labels[status];
+}
+
+function mutationClassLabel(value: FunctionFindingV1['mutationClass']): string {
+  const labels: Record<FunctionFindingV1['mutationClass'], string> = {
+    read: 'read',
+    non_destructive_write: 'safe write',
+    destructive: 'destructive',
+    external: 'external',
+  };
+  return labels[value];
+}
+
 function renderSkipReasons(coverage: CoverageSummaryV1): HTMLElement[] {
   const entries = Object.entries(coverage.skippedByCode).filter((entry): entry is [SkipCodeV1, number] => {
     const count = entry[1];
@@ -560,10 +668,51 @@ function toErrorMessage(error: unknown): string {
 }
 
 function redactCredentials(value: string): string {
-  return credentialRedactions.reduce((redacted, credential) => {
+  const credentialSafe = credentialRedactions.reduce((redacted, credential) => {
     if (!credential) {
       return redacted;
     }
     return redacted.split(credential).join('[credential]');
   }, value);
+  return redactSensitiveDisplayText(credentialSafe);
+}
+
+function redactSensitiveDisplayText(value: string): string {
+  return redactEmbeddedUrls(value)
+    .replace(
+      /\b(access_token|refresh_token|id_token|api[_-]?key|token|secret|password|passwd|pwd|auth|authorization|code)=([^&\s"'<>]+)/gi,
+      '$1=[REDACTED]',
+    )
+    .replace(/\b(bearer\s+)[a-z0-9._~+/=-]+/gi, '$1[REDACTED]')
+    .replace(/:\/\/([^:/?#\s]+):([^@/?#\s]+)@/g, '://[REDACTED]:[REDACTED]@');
+}
+
+function redactEmbeddedUrls(value: string): string {
+  return value.replace(/\bhttps?:\/\/[^\s"'<>]+/gi, (match) => redactUrlForDisplay(match));
+}
+
+function redactUrlForDisplay(value: string): string {
+  try {
+    const parsed = new URL(value);
+    if (parsed.username) {
+      parsed.username = '[REDACTED]';
+    }
+    if (parsed.password) {
+      parsed.password = '[REDACTED]';
+    }
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (isSensitiveUrlParam(key)) {
+        parsed.searchParams.set(key, '[REDACTED]');
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return value;
+  }
+}
+
+function isSensitiveUrlParam(key: string): boolean {
+  return /^(access_token|refresh_token|id_token|api[_-]?key|token|secret|password|passwd|pwd|auth|authorization|code)$/i.test(
+    key,
+  );
 }
