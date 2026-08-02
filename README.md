@@ -2,6 +2,10 @@
 
 Qantra is a local-first Electron application that turns a QA goal into a Playwright run, captures browser evidence, decides PASS/FAIL, and writes the result into an existing Office template.
 
+## Documentation
+
+Detailed Korean documentation is available in [`docs/README.md`](./docs/README.md), including the product overview, user guide, architecture, QA Agent and Playwright implementation, report engine, development setup, project conventions, security notes, and roadmap.
+
 ## MVP capabilities
 
 - Generate an executable QA plan from a natural-language goal or an explicit JSON action list
