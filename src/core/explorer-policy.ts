@@ -1,0 +1,175 @@
+import type {
+  CoverageSummaryV1,
+  ExplorerBudgetsV1,
+  ExplorerMutationClass,
+  FrontierItemV1,
+  SkipCodeV1,
+} from '../shared/contracts';
+
+export const DEFAULT_EXPLORER_BUDGETS: ExplorerBudgetsV1 = {
+  maxDepth: 4,
+  maxPages: 20,
+  maxActions: 50,
+  maxRetriesPerCandidate: 1,
+  maxElapsedMs: 90_000,
+  checkpointEveryActions: 3,
+  sameOriginOnly: true,
+};
+
+const DESTRUCTIVE_PATTERNS = [
+  /삭제|제거|탈퇴|해지|초기화|영구|폐기/,
+  /\b(delete|remove|destroy|reset|withdraw|terminate)\b/i,
+];
+
+const ACCOUNT_SECURITY_PATTERNS = [
+  /비밀번호\s*변경|계정|보안|권한|인증|2fa|mfa/i,
+  /\b(password|account|security|permission|role|auth|token)\b/i,
+];
+
+const LOGOUT_PATTERNS = [/로그아웃|로그아웃하기/, /\b(logout|log out|sign out)\b/i];
+const FILE_UPLOAD_PATTERNS = [/업로드|첨부/, /\b(upload|attach)\b/i];
+const DOWNLOAD_PATTERNS = [/다운로드|내보내기|엑셀|파일\s*받기/, /\b(download|export)\b/i];
+const EXTERNAL_ACTION_PATTERNS = [/결제|구매|발송|전송|게시|승인|반려|초대/, /\b(pay|purchase|send|publish|approve|reject|invite)\b/i];
+
+export interface RawDiscoveredCandidate {
+  candidateId: string;
+  fingerprint: string;
+  origin: string;
+  label: string;
+  selectorHint: string;
+  actionType: FrontierItemV1['actionType'];
+  href?: string | undefined;
+  inputType?: string | undefined;
+  disabled?: boolean | undefined;
+}
+
+export function mergeExplorerBudgets(overrides?: Partial<ExplorerBudgetsV1>): ExplorerBudgetsV1 {
+  return { ...DEFAULT_EXPLORER_BUDGETS, ...(overrides ?? {}) };
+}
+
+export function classifyCandidate(
+  raw: RawDiscoveredCandidate,
+  seedUrl: string,
+  budgets: ExplorerBudgetsV1 = DEFAULT_EXPLORER_BUDGETS,
+): FrontierItemV1 {
+  const sameOrigin = isSameOrigin(raw.href ?? raw.origin, seedUrl);
+  const normalized = `${raw.label} ${raw.selectorHint} ${raw.href ?? ''}`.replace(/\s+/g, ' ').trim();
+  let mutationClass: ExplorerMutationClass = raw.actionType === 'fill' || raw.actionType === 'submit' ? 'non_destructive_write' : 'read';
+  let skipCode: SkipCodeV1 | undefined;
+  let skipReason: string | undefined;
+
+  if (raw.disabled) {
+    skipCode = 'UNREACHABLE';
+    skipReason = '비활성화된 컨트롤이라 자동 실행하지 않습니다.';
+  } else if (budgets.sameOriginOnly && !sameOrigin) {
+    mutationClass = 'external';
+    skipCode = 'SAME_ORIGIN_DENIED';
+    skipReason = '동일 출처 밖으로 이동하는 후보라 자동 실행하지 않습니다.';
+  } else if (matchesAny(normalized, LOGOUT_PATTERNS)) {
+    mutationClass = 'destructive';
+    skipCode = 'LOGOUT';
+    skipReason = '세션을 종료하는 로그아웃 동작은 탐색 중 실행하지 않습니다.';
+  } else if (matchesAny(normalized, ACCOUNT_SECURITY_PATTERNS)) {
+    mutationClass = 'destructive';
+    skipCode = 'ACCOUNT_SECURITY_CHANGE';
+    skipReason = '계정/보안 설정 변경 가능성이 있어 자동 실행하지 않습니다.';
+  } else if (raw.inputType === 'file' || matchesAny(normalized, FILE_UPLOAD_PATTERNS)) {
+    mutationClass = 'destructive';
+    skipCode = 'FILE_UPLOAD';
+    skipReason = '파일 업로드 또는 첨부 동작은 외부 상태를 바꿀 수 있어 건너뜁니다.';
+  } else if (matchesAny(normalized, DOWNLOAD_PATTERNS)) {
+    mutationClass = 'external';
+    skipCode = 'DOWNLOAD';
+    skipReason = '다운로드/내보내기 동작은 산출물 외부 부작용 가능성이 있어 건너뜁니다.';
+  } else if (matchesAny(normalized, DESTRUCTIVE_PATTERNS) || matchesAny(normalized, EXTERNAL_ACTION_PATTERNS)) {
+    mutationClass = 'destructive';
+    skipCode = 'DESTRUCTIVE_MUTATION';
+    skipReason = '삭제, 승인, 결제, 발송 등 상태 변경 가능성이 있는 후보라 자동 실행하지 않습니다.';
+  } else if (!sameOrigin) {
+    mutationClass = 'external';
+    skipCode = 'EXTERNAL_NAVIGATION';
+    skipReason = '외부 출처로 이동하는 후보라 자동 실행하지 않습니다.';
+  }
+
+  return {
+    candidateId: raw.candidateId,
+    fingerprint: raw.fingerprint,
+    origin: raw.origin,
+    label: raw.label || raw.selectorHint,
+    selectorHint: raw.selectorHint,
+    actionType: raw.actionType,
+    mutationClass,
+    sameOrigin,
+    ...(skipCode ? { skipCode } : {}),
+    ...(skipReason ? { skipReason } : {}),
+    safeScore: skipCode ? 0 : 1,
+    decisionReason: skipReason ?? '동일 출처의 비파괴 후보로 분류되어 자동 실행 대상입니다.',
+  };
+}
+
+export function createEmptyCoverage(): CoverageSummaryV1 {
+  return {
+    schemaVersion: 'coverage-summary.v1',
+    discovered: 0,
+    safeExecutable: 0,
+    executed: 0,
+    skipped: 0,
+    unreachable: 0,
+    failed: 0,
+    looped: 0,
+    coveragePct: 100,
+    discoveredByType: {},
+    skippedByCode: {},
+  };
+}
+
+export function summarizeCoverage(findings: Array<{ status: string; mutationClass: string; skipCode?: SkipCodeV1 }>): CoverageSummaryV1 {
+  const coverage = createEmptyCoverage();
+  coverage.discovered = findings.length;
+
+  for (const finding of findings) {
+    coverage.discoveredByType[finding.mutationClass] = (coverage.discoveredByType[finding.mutationClass] ?? 0) + 1;
+    if (finding.status === 'skipped') {
+      coverage.skipped += 1;
+      if (finding.skipCode) {
+        coverage.skippedByCode[finding.skipCode] = (coverage.skippedByCode[finding.skipCode] ?? 0) + 1;
+      }
+      if (finding.skipCode === 'BUDGET_EXHAUSTED') {
+        coverage.safeExecutable += 1;
+      }
+    } else if (finding.status === 'unreachable') {
+      coverage.unreachable += 1;
+    } else if (finding.status === 'failed') {
+      coverage.failed += 1;
+      coverage.safeExecutable += 1;
+    } else if (finding.status === 'executed') {
+      coverage.executed += 1;
+      coverage.safeExecutable += 1;
+    }
+  }
+
+  const safeTerminal = coverage.executed + coverage.failed;
+  coverage.coveragePct = coverage.safeExecutable === 0 ? 100 : Math.round((safeTerminal / coverage.safeExecutable) * 100);
+  return coverage;
+}
+
+export function redactSecrets(value: string, tokens: readonly string[]): string {
+  return tokens.reduce((redacted, token) => {
+    if (!token) {
+      return redacted;
+    }
+    return redacted.split(token).join('[REDACTED]');
+  }, value);
+}
+
+function isSameOrigin(candidateUrl: string, seedUrl: string): boolean {
+  try {
+    return new URL(candidateUrl, seedUrl).origin === new URL(seedUrl).origin;
+  } catch {
+    return true;
+  }
+}
+
+function matchesAny(value: string, patterns: RegExp[]): boolean {
+  return patterns.some((pattern) => pattern.test(value));
+}
