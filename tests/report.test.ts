@@ -4,8 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
+import { analyzeResult, type ExecutionEvidence } from '../src/core/analyzer';
 import { buildReportVariables, generateReport, replaceReportTokens, writeOfficeReport } from '../src/core/report';
-import type { QaTestResult } from '../src/shared/contracts';
+import type { QaPlan, QaTestResult } from '../src/shared/contracts';
 
 const REAL_EEM_TEMPLATE_PATH =
   '/Users/minsu/Downloads/(주)_마이링크_EEM_테스트결과서_v0.1_기획팀_톰.pptx';
@@ -19,6 +20,92 @@ describe('report engine', () => {
 
     expect(outputPath).toBe(path.resolve(artifactDirectory, 'login-run.json'));
     await expect(readFile(outputPath, 'utf8')).resolves.toContain('"title": "로그인 테스트"');
+  });
+
+  it('redacts URL userinfo and secret query values before JSON and PPTX report output', async () => {
+    const artifactDirectory = await tempDirectory();
+    const secretUrl =
+      'https://qa-user:pa%24%24-word@example.test/login?access_token=secret-token&api_key=secret-key&safe=1';
+    const plan: QaPlan = {
+      title: 'Secret URL regression',
+      purpose: 'URL redaction',
+      actions: [],
+      expected: 'No URL secrets in output',
+    };
+    const evidence: ExecutionEvidence = {
+      url: secretUrl,
+      startedAt: '2026-08-02T00:00:00.000Z',
+      finishedAt: '2026-08-02T00:00:01.000Z',
+      durationMs: 1000,
+      steps: [
+        {
+          index: 1,
+          description: `Navigate to ${secretUrl}`,
+          action: 'goto',
+          status: 'PASS',
+          durationMs: 100,
+          pageUrl: secretUrl,
+        },
+      ],
+      screenshots: [],
+      consoleErrors: [],
+      networkErrors: [
+        {
+          method: 'GET',
+          url: 'https://api-user:api-password@example.test/api?password=query-password&token=query-token&visible=ok',
+          status: 500,
+          statusText: 'Internal Server Error',
+          timestamp: '2026-08-02T00:00:00.500Z',
+        },
+      ],
+      artifactDirectory,
+    };
+
+    const result = analyzeResult(plan, evidence);
+
+    expect(result.url).toBe('https://example.test/login?safe=1');
+    expect(result.steps[0]?.pageUrl).toBe('https://example.test/login?safe=1');
+    expect(result.networkErrors[0]?.url).toBe('https://example.test/api?visible=ok');
+    expect(JSON.stringify(result)).not.toMatch(
+      /qa-user|pa%24%24-word|api-user|api-password|secret-token|secret-key|query-password|query-token/,
+    );
+    expect(JSON.stringify(result)).not.toMatch(/access_token|api_key|password=query-password|token=query-token/);
+
+    const jsonPath = await generateReport(result);
+    const jsonOutput = await readFile(jsonPath, 'utf8');
+    expect(jsonOutput).not.toMatch(
+      /qa-user|pa%24%24-word|api-user|api-password|secret-token|secret-key|query-password|query-token/,
+    );
+    expect(jsonOutput).not.toMatch(/access_token|api_key|password=query-password|token=query-token/);
+    expect(JSON.parse(jsonOutput)).toMatchObject({
+      url: 'https://example.test/login?safe=1',
+      networkErrors: [expect.objectContaining({ url: 'https://example.test/api?visible=ok' })],
+    });
+
+    const rawReportResult = createResult({
+      artifactDirectory,
+      id: 'secret-office',
+      url: secretUrl,
+      networkErrors: evidence.networkErrors,
+    });
+    const variables = buildReportVariables(rawReportResult);
+    expect(variables.URL).toBe('https://example.test/login?safe=1');
+    expect(variables.NETWORK_ERRORS).toContain('https://example.test/api?visible=ok');
+    expect(JSON.stringify(variables)).not.toMatch(
+      /qa-user|pa%24%24-word|api-user|api-password|secret-token|secret-key|query-password|query-token/,
+    );
+    expect(JSON.stringify(variables)).not.toMatch(/access_token|api_key|password=query-password|token=query-token/);
+
+    const templatePath = path.join(artifactDirectory, 'secret-template.pptx');
+    createTemplate(templatePath, [['ppt/slides/slide1.xml', '<root>{{URL}} {{NETWORK_ERRORS}}</root>']]);
+    const pptxPath = await writeOfficeReport(rawReportResult, templatePath);
+    const pptxOutput = new AdmZip(pptxPath).readAsText('ppt/slides/slide1.xml');
+    expect(pptxOutput).toContain('https://example.test/login?safe=1');
+    expect(pptxOutput).toContain('https://example.test/api?visible=ok');
+    expect(pptxOutput).not.toMatch(
+      /qa-user|pa%24%24-word|api-user|api-password|secret-token|secret-key|query-password|query-token/,
+    );
+    expect(pptxOutput).not.toMatch(/access_token|api_key|password=query-password|token=query-token/);
   });
 
   it('preserves explorer coverage, skip codes, loops, unreachable, and budgets in JSON output', async () => {
@@ -646,5 +733,5 @@ function createExplorerResult(): NonNullable<QaTestResult['explorer']> {
       checkpointEveryActions: 3,
       sameOriginOnly: true,
     },
-  };
+  } as unknown as NonNullable<QaTestResult['explorer']>;
 }

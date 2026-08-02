@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { FunctionFindingV1, QaTestResult } from '../shared/contracts.js';
+import { redactResultText, redactResultUrl } from './analyzer.js';
 
 const SUPPORTED_TEMPLATE_EXTENSIONS = new Set(['.pptx', '.docx', '.xlsx']);
 const POWERPOINT_EXTENSION = '.pptx';
@@ -51,7 +52,7 @@ export async function generateReport(result: QaTestResult, templatePath?: string
 export async function writeJsonResult(result: QaTestResult): Promise<string> {
   const outputPath = path.resolve(result.artifactDirectory, `${safeFileName(result.id || result.title)}.json`);
   await mkdir(path.dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, `${JSON.stringify(result, null, 2)}\n`, 'utf8');
+  await writeFile(outputPath, `${JSON.stringify(redactReportResult(result), null, 2)}\n`, 'utf8');
   return outputPath;
 }
 
@@ -69,7 +70,8 @@ export async function writeOfficeReport(result: QaTestResult, templatePath: stri
   await mkdir(path.dirname(outputPath), { recursive: true });
 
   const zip = new AdmZip(templatePath);
-  const variables = buildReportVariables(result);
+  const safeResult = redactReportResult(result);
+  const variables = buildReportVariables(safeResult);
 
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory || !entry.entryName.endsWith('.xml')) {
@@ -84,7 +86,7 @@ export async function writeOfficeReport(result: QaTestResult, templatePath: stri
   }
 
   if (extension === POWERPOINT_EXTENSION && isEvidencePptxTemplate(zip)) {
-    await renderEvidencePptxTemplate(zip, result);
+    await renderEvidencePptxTemplate(zip, safeResult);
   }
 
   zip.writeZip(outputPath);
@@ -92,25 +94,93 @@ export async function writeOfficeReport(result: QaTestResult, templatePath: stri
 }
 
 export function buildReportVariables(result: QaTestResult): ReportVariables {
+  const safeResult = redactReportResult(result);
   return {
-    TITLE: result.title,
-    STATUS: result.status,
-    SEVERITY: result.severity,
-    URL: result.url,
-    PURPOSE: result.purpose,
-    EXPECTED: result.expected,
-    ACTUAL: result.actual,
-    STEPS: result.steps.map((step) => `${step.index}. ${step.description} - ${step.status}`).join('\n'),
-    REPRODUCTION_STEPS: result.reproductionSteps.join('\n'),
-    CONSOLE_ERRORS: result.consoleErrors.map((error) => `[${error.timestamp}] ${error.type}: ${error.text}`).join('\n'),
-    NETWORK_ERRORS: result.networkErrors.map(formatNetworkError).join('\n'),
-    SCREENSHOTS: result.screenshots.join('\n'),
-    EXPLORER_COVERAGE: formatExplorerCoverage(result),
-    EXPLORER_SKIPPED_BY_CODE: formatExplorerSkippedByCode(result),
-    EXPLORER_BUDGETS: formatExplorerBudgets(result),
-    STARTED_AT: result.startedAt,
-    FINISHED_AT: result.finishedAt,
-    DURATION_MS: String(result.durationMs),
+    TITLE: safeResult.title,
+    STATUS: safeResult.status,
+    SEVERITY: safeResult.severity,
+    URL: safeResult.url,
+    PURPOSE: safeResult.purpose,
+    EXPECTED: safeResult.expected,
+    ACTUAL: safeResult.actual,
+    STEPS: safeResult.steps.map((step) => `${step.index}. ${step.description} - ${step.status}`).join('\n'),
+    REPRODUCTION_STEPS: safeResult.reproductionSteps.join('\n'),
+    CONSOLE_ERRORS: safeResult.consoleErrors.map((error) => `[${error.timestamp}] ${error.type}: ${error.text}`).join('\n'),
+    NETWORK_ERRORS: safeResult.networkErrors.map(formatNetworkError).join('\n'),
+    SCREENSHOTS: safeResult.screenshots.join('\n'),
+    EXPLORER_COVERAGE: formatExplorerCoverage(safeResult),
+    EXPLORER_SKIPPED_BY_CODE: formatExplorerSkippedByCode(safeResult),
+    EXPLORER_BUDGETS: formatExplorerBudgets(safeResult),
+    STARTED_AT: safeResult.startedAt,
+    FINISHED_AT: safeResult.finishedAt,
+    DURATION_MS: String(safeResult.durationMs),
+  };
+}
+
+function redactReportResult(result: QaTestResult): QaTestResult {
+  return {
+    ...result,
+    title: redactResultText(result.title),
+    purpose: redactResultText(result.purpose),
+    url: redactResultUrl(result.url),
+    expected: redactResultText(result.expected),
+    actual: redactResultText(result.actual),
+    steps: result.steps.map((step) => ({
+      ...step,
+      description: redactResultText(step.description),
+      ...(step.error ? { error: redactResultText(step.error) } : {}),
+      ...(step.pageUrl ? { pageUrl: redactResultUrl(step.pageUrl) } : {}),
+      ...(step.breadcrumb ? { breadcrumb: redactResultText(step.breadcrumb) } : {}),
+    })),
+    reproductionSteps: result.reproductionSteps.map(redactResultText),
+    consoleErrors: result.consoleErrors.map((error) => ({
+      ...error,
+      text: redactResultText(error.text),
+    })),
+    networkErrors: result.networkErrors.map((error) => ({
+      ...error,
+      url: redactResultUrl(error.url),
+      ...(error.statusText ? { statusText: redactResultText(error.statusText) } : {}),
+      ...(error.failure ? { failure: redactResultText(error.failure) } : {}),
+    })),
+    ...(result.explorer
+      ? {
+          explorer: {
+            ...result.explorer,
+            seedUrl: redactResultUrl(result.explorer.seedUrl),
+            finalUrl: redactResultUrl(result.explorer.finalUrl),
+            findings:
+              result.explorer.findings?.map((finding) => ({
+                ...finding,
+                label: redactResultText(finding.label),
+                decisionReason: redactResultText(finding.decisionReason),
+                ...(finding.pageUrl ? { pageUrl: redactResultUrl(finding.pageUrl) } : {}),
+              })) ?? result.explorer.findings,
+            checkpoints: result.explorer.checkpoints.map((checkpoint) => ({
+              ...checkpoint,
+              url: redactResultUrl(checkpoint.url),
+              ...(checkpoint.restoreFailureReason
+                ? { restoreFailureReason: redactResultText(checkpoint.restoreFailureReason) }
+                : {}),
+              replaySteps: checkpoint.replaySteps.map((step) => ({
+                ...step,
+                urlBefore: redactResultUrl(step.urlBefore),
+                ...(step.urlAfter ? { urlAfter: redactResultUrl(step.urlAfter) } : {}),
+                selectorHint: redactResultText(step.selectorHint),
+                ...(step.note ? { note: redactResultText(step.note) } : {}),
+              })),
+              frontierSnapshot: checkpoint.frontierSnapshot.map((candidate) => ({
+                ...candidate,
+                origin: redactResultUrl(candidate.origin),
+                label: redactResultText(candidate.label),
+                selectorHint: redactResultText(candidate.selectorHint),
+                ...(candidate.skipReason ? { skipReason: redactResultText(candidate.skipReason) } : {}),
+                ...(candidate.decisionReason ? { decisionReason: redactResultText(candidate.decisionReason) } : {}),
+              })),
+            })),
+          },
+        }
+      : {}),
   };
 }
 

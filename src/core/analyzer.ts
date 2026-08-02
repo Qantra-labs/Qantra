@@ -26,28 +26,84 @@ export interface ExecutionEvidence {
 }
 
 export function analyzeResult(plan: QaPlan, evidence: ExecutionEvidence): QaTestResult {
-  const status = determineStatus(evidence);
-  const severity = determineSeverity(status, evidence);
+  const safeEvidence = sanitizeExecutionEvidence(evidence);
+  const status = determineStatus(safeEvidence);
+  const severity = determineSeverity(status, safeEvidence);
 
   return {
     id: randomUUID(),
     title: plan.title,
     purpose: plan.purpose,
-    url: evidence.url,
+    url: safeEvidence.url,
     status,
     severity,
-    startedAt: evidence.startedAt,
-    finishedAt: evidence.finishedAt,
-    durationMs: evidence.durationMs,
-    steps: evidence.steps,
+    startedAt: safeEvidence.startedAt,
+    finishedAt: safeEvidence.finishedAt,
+    durationMs: safeEvidence.durationMs,
+    steps: safeEvidence.steps,
     expected: plan.expected,
-    actual: buildActual(status, evidence),
-    reproductionSteps: buildReproductionSteps(evidence.steps),
-    screenshots: evidence.screenshots,
-    consoleErrors: evidence.consoleErrors,
-    networkErrors: evidence.networkErrors,
-    artifactDirectory: evidence.artifactDirectory,
-    ...(evidence.explorer ? { explorer: evidence.explorer } : {}),
+    actual: redactResultText(buildActual(status, safeEvidence)),
+    reproductionSteps: buildReproductionSteps(safeEvidence.steps).map(redactResultText),
+    screenshots: safeEvidence.screenshots,
+    consoleErrors: safeEvidence.consoleErrors,
+    networkErrors: safeEvidence.networkErrors,
+    artifactDirectory: safeEvidence.artifactDirectory,
+    ...(safeEvidence.explorer ? { explorer: safeEvidence.explorer } : {}),
+  };
+}
+
+export function redactResultUrl(value: string): string {
+  const withoutCredentialValues = redactUrlUserinfo(value);
+  try {
+    const parsed = new URL(withoutCredentialValues);
+    parsed.username = '';
+    parsed.password = '';
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (isSensitiveUrlParam(key)) {
+        parsed.searchParams.delete(key);
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return redactLooseSecrets(withoutCredentialValues);
+  }
+}
+
+export function redactResultText(value: string): string {
+  return redactLooseSecrets(redactUrlUserinfo(value).replace(/https?:\/\/[^\s"'<>]+/gi, (url) => redactResultUrl(url)));
+}
+
+function redactLooseSecrets(value: string): string {
+  return value
+    .replace(
+      /\b(access_token|refresh_token|id_token|api[_-]?key|token|secret|password|passwd|pwd|auth|authorization|code)=([^&\s"'<>]+)/gi,
+      '$1=[REDACTED]',
+    )
+    .replace(/\b(bearer\s+)[a-z0-9._~+/=-]+/gi, '$1[REDACTED]');
+}
+
+function sanitizeExecutionEvidence(evidence: ExecutionEvidence): ExecutionEvidence {
+  return {
+    ...evidence,
+    url: redactResultUrl(evidence.url),
+    steps: evidence.steps.map((step) => ({
+      ...step,
+      description: redactResultText(step.description),
+      ...(step.error ? { error: redactResultText(step.error) } : {}),
+      ...(step.pageUrl ? { pageUrl: redactResultUrl(step.pageUrl) } : {}),
+      ...(step.breadcrumb ? { breadcrumb: redactResultText(step.breadcrumb) } : {}),
+    })),
+    consoleErrors: evidence.consoleErrors.map((error) => ({
+      ...error,
+      text: redactResultText(error.text),
+    })),
+    networkErrors: evidence.networkErrors.map((error) => ({
+      ...error,
+      url: redactResultUrl(error.url),
+      ...(error.statusText ? { statusText: redactResultText(error.statusText) } : {}),
+      ...(error.failure ? { failure: redactResultText(error.failure) } : {}),
+    })),
+    ...(evidence.fatalError ? { fatalError: redactResultText(evidence.fatalError) } : {}),
   };
 }
 
@@ -149,4 +205,14 @@ function buildReproductionSteps(steps: StepResult[]): string[] {
   const relevantSteps = firstFailedIndex >= 0 ? steps.slice(0, firstFailedIndex + 1) : steps;
 
   return relevantSteps.map((step) => `${step.index}. ${step.description}`);
+}
+
+function redactUrlUserinfo(value: string): string {
+  return value.replace(/:\/\/([^:/?#\s]+):([^@/?#\s]+)@/g, '://');
+}
+
+function isSensitiveUrlParam(key: string): boolean {
+  return /^(access_token|refresh_token|id_token|api[_-]?key|token|secret|password|passwd|pwd|auth|authorization|code)$/i.test(
+    key,
+  );
 }
