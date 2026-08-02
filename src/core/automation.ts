@@ -19,6 +19,7 @@ import type {
 } from '../shared/contracts';
 import { analyzeResult, type ExecutionEvidence } from './analyzer';
 import { runExplorer } from './explorer';
+import { redactSecrets } from './explorer-policy';
 
 export interface AutomationPage {
   url(): string;
@@ -117,6 +118,11 @@ const BREADCRUMB_SELECTORS = [
   '[data-testid*="breadcrumb" i]',
 ];
 
+interface AutomationRedactor {
+  text(value: string): string;
+  url(value: string): string;
+}
+
 export async function executePlan(
   request: RunRequest,
   plan: QaPlan,
@@ -136,6 +142,7 @@ export async function collectExecutionEvidence(
   const startedAt = startedAtDate.toISOString();
   const startTime = performance.now();
   const artifactDirectory = options.artifactDirectory ?? path.join(process.cwd(), 'artifacts', sanitizeFileName(plan.title));
+  const redactor = createAutomationRedactor(getCredentialTokens(request));
 
   await mkdir(artifactDirectory, { recursive: true });
 
@@ -151,11 +158,11 @@ export async function collectExecutionEvidence(
 
   try {
     session = await (options.createSession ?? createPlaywrightSession)();
-    attachEvidenceCollectors(session.page, consoleErrors, networkErrors, now);
+    attachEvidenceCollectors(session.page, consoleErrors, networkErrors, now, redactor);
 
     for (const [zeroBasedIndex, action] of plan.actions.entries()) {
       const stepIndex = zeroBasedIndex + 1;
-      const result = await executeAction(session.page, action, request, stepIndex, artifactDirectory, screenshots);
+      const result = await executeAction(session.page, action, request, stepIndex, artifactDirectory, screenshots, redactor);
       steps.push(result);
       options.onStep?.(stepIndex, action.description);
 
@@ -199,7 +206,7 @@ export async function collectExecutionEvidence(
   const finishedAt = now().toISOString();
 
   return {
-    url: request.url,
+    url: redactor.url(request.url),
     startedAt,
     finishedAt,
     durationMs: Math.max(0, Math.round(performance.now() - startTime)),
@@ -209,7 +216,7 @@ export async function collectExecutionEvidence(
     networkErrors,
     artifactDirectory,
     ...(explorer ? { explorer } : {}),
-    ...(fatalError ? { fatalError } : {}),
+    ...(fatalError ? { fatalError: redactor.text(fatalError) } : {}),
   };
 }
 
@@ -231,13 +238,14 @@ function attachEvidenceCollectors(
   consoleErrors: ConsoleEvidence[],
   networkErrors: NetworkEvidence[],
   now: () => Date,
+  redactor: AutomationRedactor,
 ): void {
   page.on('console', (message) => {
     const type = message.type();
     if (type === 'error') {
       consoleErrors.push({
-        type,
-        text: message.text(),
+        type: redactor.text(type),
+        text: redactor.text(message.text()),
         timestamp: now().toISOString(),
       });
     }
@@ -247,10 +255,10 @@ function attachEvidenceCollectors(
     const status = response.status();
     if (status >= 400) {
       networkErrors.push({
-        method: response.request().method(),
-        url: response.url(),
+        method: redactor.text(response.request().method()),
+        url: redactor.url(response.url()),
         status,
-        statusText: response.statusText(),
+        statusText: redactor.text(response.statusText()),
         timestamp: now().toISOString(),
       });
     }
@@ -258,9 +266,9 @@ function attachEvidenceCollectors(
 
   page.on('requestfailed', (request) => {
     networkErrors.push({
-      method: request.method(),
-      url: request.url(),
-      failure: request.failure()?.errorText ?? 'request failed',
+      method: redactor.text(request.method()),
+      url: redactor.url(request.url()),
+      failure: redactor.text(request.failure()?.errorText ?? 'request failed'),
       timestamp: now().toISOString(),
     });
   });
@@ -273,6 +281,7 @@ async function executeAction(
   stepIndex: number,
   artifactDirectory: string,
   screenshots: string[],
+  redactor: AutomationRedactor,
 ): Promise<StepResult> {
   const started = performance.now();
   let targetBox = await captureActionTarget(page, action);
@@ -313,18 +322,18 @@ async function executeAction(
           action.name || `step-${stepIndex}`,
           screenshots,
         );
-        const context = await capturePageContext(page);
+        const context = await capturePageContext(page, redactor);
         return buildStep(stepIndex, action, 'PASS', started, undefined, screenshot, context, targetBox);
       }
     }
 
     targetBox ??= await captureActionTarget(page, action);
     const screenshot = await captureScreenshot(page, artifactDirectory, `step-${stepIndex}`, screenshots);
-    const context = await capturePageContext(page);
+    const context = await capturePageContext(page, redactor);
     return buildStep(stepIndex, action, 'PASS', started, undefined, screenshot, context, targetBox);
   } catch (error) {
-    const context = await capturePageContext(page);
-    return buildStep(stepIndex, action, 'FAIL', started, toErrorMessage(error), undefined, context, targetBox);
+    const context = await capturePageContext(page, redactor);
+    return buildStep(stepIndex, action, 'FAIL', started, redactor.text(toErrorMessage(error)), undefined, context, targetBox);
   }
 }
 
@@ -344,8 +353,12 @@ async function captureActionTarget(
   }
 }
 
-async function capturePageContext(page: AutomationPage): Promise<{ pageUrl?: string; breadcrumb?: string }> {
-  const pageUrl = page.url();
+async function capturePageContext(
+  page: AutomationPage,
+  redactor: AutomationRedactor,
+): Promise<{ pageUrl?: string; breadcrumb?: string }> {
+  const rawPageUrl = page.url();
+  const pageUrl = redactor.url(rawPageUrl);
   for (const selector of BREADCRUMB_SELECTORS) {
     const locator = page.locator(selector);
     try {
@@ -354,7 +367,7 @@ async function capturePageContext(page: AutomationPage): Promise<{ pageUrl?: str
       }
       const breadcrumb = (await locator.textContent({ timeout: 250 }))?.replace(/\s+/g, ' ').trim();
       if (breadcrumb) {
-        return { pageUrl, breadcrumb };
+        return { pageUrl, breadcrumb: redactor.text(breadcrumb) };
       }
     } catch {
       // Try the next breadcrumb candidate.
@@ -436,6 +449,73 @@ function buildStep(
     ...(context.breadcrumb ? { breadcrumb: context.breadcrumb } : {}),
     ...(targetBox ? { targetBox } : {}),
   };
+}
+
+function getCredentialTokens(request: RunRequest): string[] {
+  return [request.credentials?.username, request.credentials?.password].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
+}
+
+function createAutomationRedactor(secretTokens: string[]): AutomationRedactor {
+  const text = (value: string): string => redactSensitiveText(value, secretTokens);
+  const url = (value: string): string => redactUrl(value, secretTokens);
+  return {
+    text,
+    url,
+  };
+}
+
+function redactSensitiveText(value: string, secretTokens: readonly string[]): string {
+  return redactSecrets(value, secretTokens)
+    .replace(
+      /\b(access_token|refresh_token|id_token|api[_-]?key|token|secret|password|passwd|pwd|auth|authorization|code)=([^&\s"'<>]+)/gi,
+      '$1=[REDACTED]',
+    )
+    .replace(/\b(bearer\s+)[a-z0-9._~+/=-]+/gi, '$1[REDACTED]')
+    .replace(/:\/\/([^:/?#\s]+):([^@/?#\s]+)@/g, '://[REDACTED]:[REDACTED]@');
+}
+
+function redactUrl(value: string, secretTokens: readonly string[]): string {
+  if (secretTokens.length === 0 && !hasSensitiveUrlParam(value)) {
+    return value;
+  }
+  const redacted = redactSensitiveText(value, secretTokens);
+  if (redacted === value && !hasSensitiveUrlParam(value)) {
+    return value;
+  }
+  try {
+    const parsed = new URL(redacted);
+    if (parsed.username) {
+      parsed.username = '[REDACTED]';
+    }
+    if (parsed.password) {
+      parsed.password = '[REDACTED]';
+    }
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (isSensitiveUrlParam(key)) {
+        parsed.searchParams.set(key, '[REDACTED]');
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return redacted;
+  }
+}
+
+function hasSensitiveUrlParam(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return [...parsed.searchParams.keys()].some(isSensitiveUrlParam);
+  } catch {
+    return false;
+  }
+}
+
+function isSensitiveUrlParam(key: string): boolean {
+  return /^(access_token|refresh_token|id_token|api[_-]?key|token|secret|password|passwd|pwd|auth|authorization|code)$/i.test(
+    key,
+  );
 }
 
 function sanitizeFileName(value: string): string {

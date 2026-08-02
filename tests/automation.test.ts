@@ -177,6 +177,64 @@ describe('executePlan', () => {
     expect(result.actual).toContain('500 Internal Server Error');
   });
 
+  it('redacts credentials and token patterns from browser evidence before results are built', async () => {
+    artifactDirectory = await mkdtemp(path.join(tmpdir(), 'qantra-redaction-'));
+    const page = new FakePage();
+    const username = 'qa-user@example.com';
+    const password = 'secret-password';
+    const bearerToken = 'eyJhbGciOiJIUzI1Ni.secret-token';
+    const queryToken = 'url-token-value';
+    let emitted = false;
+    page.afterScreenshot = () => {
+      if (emitted) {
+        return;
+      }
+      emitted = true;
+      page.emit('console', {
+        type: () => 'error',
+        text: () =>
+          `Login failed for ${username}:${password} with Authorization: Bearer ${bearerToken} at https://${username}:${password}@example.com/api?token=${queryToken}&password=${password}`,
+      });
+      page.emit(
+        'response',
+        responseLike(500, 'Bearer backend-response-token rejected', `https://${username}:${password}@example.com/api/signup?token=${queryToken}&password=${password}`),
+      );
+      page.emit(
+        'requestfailed',
+        requestLike(
+          `https://${username}:${password}@example.com/api/session?token=${queryToken}&password=${password}`,
+          `net::ERR_FAILED Bearer failed-request-token for ${username} ${password}`,
+        ),
+      );
+    };
+
+    const result = await executePlan(
+      {
+        ...baseRequest(),
+        url: `https://${username}:${password}@example.com?token=${queryToken}&password=${password}`,
+        credentials: { username, password },
+      },
+      planWithActions([{ type: 'screenshot', name: 'main', description: '화면 저장' }]),
+      {
+        artifactDirectory,
+        createSession: async () => sessionFor(page),
+      },
+    );
+    const serializedResult = JSON.stringify(result);
+
+    expect(result.status).toBe('FAIL');
+    for (const secret of [username, password, bearerToken, queryToken, 'backend-response-token', 'failed-request-token']) {
+      expect(serializedResult).not.toContain(secret);
+    }
+    expect(result.consoleErrors[0]?.text).toContain('Bearer [REDACTED]');
+    expect(result.networkErrors.map((error) => error.url)).toEqual(['https://example.com/api/signup', 'https://example.com/api/session']);
+    expect(result.networkErrors[0]?.statusText).toBe('Bearer [REDACTED] rejected');
+    expect(result.networkErrors[1]?.failure).toContain('Bearer [REDACTED]');
+    expect(result.actual).not.toContain(username);
+    expect(result.actual).not.toContain(password);
+    expect(result.actual).not.toContain(queryToken);
+  });
+
   it('captures a failure screenshot and reproduction steps when an action fails', async () => {
     artifactDirectory = await mkdtemp(path.join(tmpdir(), 'qantra-fail-'));
     const page = new FakePage();
@@ -196,7 +254,7 @@ describe('executePlan', () => {
       action: 'click',
       status: 'FAIL',
       error: 'button is disabled',
-      pageUrl: 'https://example.com',
+      pageUrl: 'https://example.com/',
       breadcrumb: '홈 > 결재함',
       targetBox: { x: 120, y: 80, width: 240, height: 48 },
     });
@@ -294,5 +352,13 @@ function responseLike(status: number, statusText: string, url: string): Response
     url: () => url,
     status: () => status,
     statusText: () => statusText,
+  };
+}
+
+function requestLike(url: string, failure: string): RequestLike {
+  return {
+    method: () => 'GET',
+    url: () => url,
+    failure: () => ({ errorText: failure }),
   };
 }
