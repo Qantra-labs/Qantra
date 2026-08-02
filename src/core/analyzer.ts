@@ -1,0 +1,132 @@
+import { randomUUID } from 'node:crypto';
+
+import type {
+  ConsoleEvidence,
+  NetworkEvidence,
+  QaPlan,
+  QaTestResult,
+  Severity,
+  StepResult,
+  TestStatus,
+} from '../shared/contracts';
+
+export interface ExecutionEvidence {
+  url: string;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  steps: StepResult[];
+  screenshots: string[];
+  consoleErrors: ConsoleEvidence[];
+  networkErrors: NetworkEvidence[];
+  artifactDirectory: string;
+  fatalError?: string;
+}
+
+export function analyzeResult(plan: QaPlan, evidence: ExecutionEvidence): QaTestResult {
+  const status = determineStatus(evidence);
+  const severity = determineSeverity(status, evidence);
+
+  return {
+    id: randomUUID(),
+    title: plan.title,
+    purpose: plan.purpose,
+    url: evidence.url,
+    status,
+    severity,
+    startedAt: evidence.startedAt,
+    finishedAt: evidence.finishedAt,
+    durationMs: evidence.durationMs,
+    steps: evidence.steps,
+    expected: plan.expected,
+    actual: buildActual(status, evidence),
+    reproductionSteps: buildReproductionSteps(evidence.steps),
+    screenshots: evidence.screenshots,
+    consoleErrors: evidence.consoleErrors,
+    networkErrors: evidence.networkErrors,
+    artifactDirectory: evidence.artifactDirectory,
+  };
+}
+
+function determineStatus(evidence: ExecutionEvidence): TestStatus {
+  if (evidence.fatalError) {
+    return 'ERROR';
+  }
+
+  if (evidence.steps.some((step) => step.status !== 'PASS')) {
+    return 'FAIL';
+  }
+
+  if (evidence.networkErrors.length > 0 || evidence.consoleErrors.length > 0) {
+    return 'FAIL';
+  }
+
+  return 'PASS';
+}
+
+function determineSeverity(status: TestStatus, evidence: ExecutionEvidence): Severity {
+  if (status === 'PASS') {
+    return 'LOW';
+  }
+
+  if (status === 'ERROR') {
+    return 'CRITICAL';
+  }
+
+  if (
+    evidence.networkErrors.some((error) => (error.status ?? 0) >= 500 || Boolean(error.failure)) ||
+    evidence.steps.some((step) => step.status === 'ERROR')
+  ) {
+    return 'HIGH';
+  }
+
+  if (evidence.consoleErrors.length > 0 || evidence.networkErrors.some((error) => (error.status ?? 0) >= 400)) {
+    return 'MEDIUM';
+  }
+
+  if (evidence.steps.some((step) => step.status !== 'PASS')) {
+    return 'MEDIUM';
+  }
+
+  return 'LOW';
+}
+
+function buildActual(status: TestStatus, evidence: ExecutionEvidence): string {
+  if (evidence.fatalError) {
+    return `테스트 실행 중 오류 발생: ${evidence.fatalError}`;
+  }
+
+  const failedStep = evidence.steps.find((step) => step.status !== 'PASS');
+  if (failedStep) {
+    return `${failedStep.description} 단계 실패: ${failedStep.error ?? '알 수 없는 오류'}`;
+  }
+
+  const serverError = evidence.networkErrors.find((error) => (error.status ?? 0) >= 500);
+  if (serverError) {
+    return `${serverError.status} ${serverError.statusText ?? 'Server Error'}: ${serverError.url}`;
+  }
+
+  const requestFailure = evidence.networkErrors.find((error) => error.failure);
+  if (requestFailure) {
+    return `Network request failed: ${requestFailure.failure} (${requestFailure.url})`;
+  }
+
+  const clientError = evidence.networkErrors.find((error) => (error.status ?? 0) >= 400);
+  if (clientError) {
+    return `${clientError.status} ${clientError.statusText ?? 'HTTP Error'}: ${clientError.url}`;
+  }
+
+  const consoleError = evidence.consoleErrors[0];
+  if (consoleError) {
+    return `Console ${consoleError.type}: ${consoleError.text}`;
+  }
+
+  return status === 'PASS' ? '계획된 테스트 단계가 모두 통과했다.' : '테스트 실패 원인이 수집되지 않았다.';
+}
+
+function buildReproductionSteps(steps: StepResult[]): string[] {
+  const firstFailedIndex = steps.findIndex((step) => step.status !== 'PASS');
+  const relevantSteps = firstFailedIndex >= 0 ? steps.slice(0, firstFailedIndex + 1) : steps;
+
+  return relevantSteps.map((step) => `${step.index}. ${step.description}`);
+}
