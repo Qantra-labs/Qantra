@@ -29,7 +29,26 @@ const ACCOUNT_SECURITY_PATTERNS = [
 const LOGOUT_PATTERNS = [/로그아웃|로그아웃하기/, /\b(logout|log out|sign out)\b/i];
 const FILE_UPLOAD_PATTERNS = [/업로드|첨부/, /\b(upload|attach)\b/i];
 const DOWNLOAD_PATTERNS = [/다운로드|내보내기|엑셀|파일\s*받기/, /\b(download|export)\b/i];
-const EXTERNAL_ACTION_PATTERNS = [/결제|구매|발송|전송|게시|승인|반려|초대/, /\b(pay|purchase|send|publish|approve|reject|invite)\b/i];
+const EXTERNAL_ACTION_PATTERNS = [
+  /결제|구매|발송|전송|게시|승인|반려|초대/,
+  /\b(pay|payment|purchase|send|publish|approve|reject|invite)\b/i,
+];
+const SELECT_OPTION_APPROVAL_PATTERNS = [/\bapproval\b/i];
+const SELECT_OPTION_UNSAFE_PATTERNS = [
+  ...DESTRUCTIVE_PATTERNS,
+  ...ACCOUNT_SECURITY_PATTERNS,
+  ...LOGOUT_PATTERNS,
+  ...DOWNLOAD_PATTERNS,
+  ...EXTERNAL_ACTION_PATTERNS,
+  ...SELECT_OPTION_APPROVAL_PATTERNS,
+];
+
+export interface RawDiscoveredSelectOption {
+  value: string;
+  label: string;
+  disabled?: boolean | undefined;
+  selected?: boolean | undefined;
+}
 
 export interface RawDiscoveredCandidate {
   candidateId: string;
@@ -46,6 +65,8 @@ export interface RawDiscoveredCandidate {
   download?: boolean | undefined;
   disabled?: boolean | undefined;
   optionValue?: string | undefined;
+  optionLabel?: string | undefined;
+  options?: RawDiscoveredSelectOption[] | undefined;
 }
 
 export function mergeExplorerBudgets(overrides?: Partial<ExplorerBudgetsV1>): ExplorerBudgetsV1 {
@@ -66,6 +87,8 @@ export function classifyCandidate(
   seedUrl: string,
   budgets: ExplorerBudgetsV1 = DEFAULT_EXPLORER_BUDGETS,
 ): FrontierItemV1 {
+  const optionValue = raw.actionType === 'select' ? firstSafeSelectOptionValue(raw) : raw.optionValue;
+  const optionLabel = raw.actionType === 'select' && optionValue ? findOptionLabel(raw, optionValue) : raw.optionLabel;
   const sameOrigin = isSameOrigin(raw.href ?? raw.origin, seedUrl);
   const normalized = [
     raw.label,
@@ -75,6 +98,7 @@ export function classifyCandidate(
     raw.controlName,
     raw.placeholder,
     raw.role,
+    optionLabel,
   ]
     .filter((value): value is string => Boolean(value))
     .join(' ')
@@ -90,7 +114,7 @@ export function classifyCandidate(
   if (raw.disabled) {
     skipCode = 'UNREACHABLE';
     skipReason = '비활성화된 컨트롤이라 자동 실행하지 않습니다.';
-  } else if (raw.actionType === 'select' && !raw.optionValue) {
+  } else if (raw.actionType === 'select' && !optionValue) {
     skipCode = 'UNREACHABLE';
     skipReason = '선택 가능한 안전 옵션이 없어 자동 실행하지 않습니다.';
   } else if (budgets.sameOriginOnly && !sameOrigin) {
@@ -140,7 +164,7 @@ export function classifyCandidate(
     ...(skipReason ? { skipReason } : {}),
     safeScore: skipCode ? 0 : 1,
     decisionReason: skipReason ?? '동일 출처의 비파괴 후보로 분류되어 자동 실행 대상입니다.',
-    ...(raw.optionValue !== undefined ? { optionValue: raw.optionValue } : {}),
+    ...(optionValue !== undefined ? { optionValue } : {}),
   };
 }
 
@@ -238,4 +262,26 @@ function isSafeLocalWrite(raw: RawDiscoveredCandidate, normalized: string): bool
     /검색|필터|정렬|상태|보기|표시|키워드|조회|조건/,
     /\b(search|filter|sort|status|view|show|hide|keyword|query|find)\b/i,
   ]);
+}
+
+function firstSafeSelectOptionValue(raw: RawDiscoveredCandidate): string | undefined {
+  if (raw.options?.length) {
+    return raw.options.find((option) => isExplicitlySafeSelectOption(option))?.value;
+  }
+
+  if (!raw.optionValue) {
+    return undefined;
+  }
+
+  const optionText = [raw.optionLabel, raw.optionValue].filter(Boolean).join(' ');
+  return optionText && !matchesAny(optionText, SELECT_OPTION_UNSAFE_PATTERNS) ? raw.optionValue : undefined;
+}
+
+function findOptionLabel(raw: RawDiscoveredCandidate, value: string): string | undefined {
+  return raw.options?.find((option) => option.value === value)?.label ?? raw.optionLabel;
+}
+
+function isExplicitlySafeSelectOption(option: RawDiscoveredSelectOption): boolean {
+  const optionText = [option.label, option.value].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  return Boolean(option.value && !option.disabled && !option.selected && optionText && !matchesAny(optionText, SELECT_OPTION_UNSAFE_PATTERNS));
 }

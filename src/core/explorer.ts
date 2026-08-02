@@ -17,6 +17,7 @@ import {
   createEmptyCoverage,
   mergeExplorerBudgets,
   redactSecrets,
+  type RawDiscoveredSelectOption,
   summarizeCoverage,
 } from './explorer-policy';
 
@@ -40,7 +41,7 @@ interface DomCandidate {
   role?: string | undefined;
   download?: boolean | undefined;
   disabled?: boolean | undefined;
-  optionValue?: string | undefined;
+  options?: RawDiscoveredSelectOption[] | undefined;
 }
 
 interface ExplorerRedactor {
@@ -384,7 +385,7 @@ async function discoverCurrentPage(
         testId ? `[data-testid="${escapeAttribute(testId)}"]` : id || roleSelector(role, text) || attributeSelector(tag, element) || cssPath(element);
       const inputType = element.type || undefined;
       const actionType = inferActionType(element, tag, role, inputType);
-      const optionValue = tag === 'select' ? firstSafeOptionValue(element as HTMLSelectElement) : undefined;
+      const options = tag === 'select' ? selectOptions(element as HTMLSelectElement) : undefined;
       return {
         label: text || element.getAttribute('name') || element.getAttribute('placeholder') || selectorHint,
         selectorHint,
@@ -396,7 +397,7 @@ async function discoverCurrentPage(
         role,
         download: element.hasAttribute('download'),
         disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'),
-        optionValue,
+        options,
       };
     });
 
@@ -485,12 +486,13 @@ async function discoverCurrentPage(
       return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     }
 
-    function firstSafeOptionValue(element: HTMLSelectElement): string | undefined {
-      const options = Array.from(element.options);
-      const currentIndex = Math.max(0, element.selectedIndex);
-      const preferred = options.find((option, index) => index !== currentIndex && !option.disabled && option.value !== '');
-      const fallback = options.find((option) => !option.disabled && option.value !== '');
-      return preferred?.value || fallback?.value || undefined;
+    function selectOptions(element: HTMLSelectElement): RawDiscoveredSelectOption[] {
+      return Array.from(element.options).map((option) => ({
+        value: option.value,
+        label: (option.textContent || option.label || option.value || '').trim(),
+        disabled: option.disabled,
+        selected: option.selected,
+      }));
     }
   }, discoveryLimit);
 

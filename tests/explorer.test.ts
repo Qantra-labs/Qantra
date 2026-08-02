@@ -19,7 +19,7 @@ interface FakeElementOptions {
   type?: string;
   disabled?: boolean;
   visible?: boolean;
-  options?: Array<{ value: string; disabled?: boolean; selected?: boolean }>;
+  options?: Array<{ value: string; label?: string; disabled?: boolean; selected?: boolean }>;
 }
 
 class FakeElement {
@@ -30,7 +30,7 @@ class FakeElement {
   readonly type: string | undefined;
   readonly disabled: boolean;
   readonly isContentEditable: boolean;
-  readonly options: Array<{ value: string; disabled: boolean }>;
+  readonly options: Array<{ value: string; label: string; textContent: string; disabled: boolean; selected: boolean }>;
   readonly selectedIndex: number;
   readonly style: { visibility: string; display: string };
   readonly rect: { width: number; height: number };
@@ -45,9 +45,12 @@ class FakeElement {
     this.disabled = options.disabled ?? false;
     this.isContentEditable =
       options.attrs?.contenteditable === '' || options.attrs?.contenteditable?.toLowerCase() === 'true';
-    this.options = (options.options ?? [{ value: '' }, { value: 'active' }]).map((option) => ({
+    this.options = (options.options ?? [{ value: '', selected: true }, { value: 'active' }]).map((option) => ({
       value: option.value,
+      label: option.label ?? option.value,
+      textContent: option.label ?? option.value,
       disabled: option.disabled ?? false,
+      selected: option.selected ?? false,
     }));
     this.selectedIndex = Math.max(0, (options.options ?? []).findIndex((option) => option.selected));
     this.attrs = new Map(Object.entries(options.attrs ?? {}));
@@ -594,6 +597,57 @@ describe('runExplorer', () => {
     expect(result.findings[0]).toMatchObject({ label: 'Status filter', status: 'executed' });
     expect(page.calls).toContain('selectOption:role=combobox[name="Status filter"]:open');
     expect(page.calls.some((call) => call.startsWith('fill:role=combobox[name="Status filter"]'))).toBe(false);
+  });
+
+  it('skips select candidates when enabled non-current options are unsafe by label or value', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Actions',
+      nodes: [
+        el({
+          tag: 'select',
+          attrs: { 'aria-label': 'Status filter' },
+          options: [
+            { value: '', label: 'Choose', selected: true },
+            { value: 'delete-now', label: 'Archive' },
+            { value: 'report', label: 'Export CSV' },
+            { value: 'account', label: 'Profile settings' },
+          ],
+        }),
+      ],
+    });
+
+    const result = await runExplorer(page, baseRequest(), baseOptions());
+
+    expect(result.findings[0]).toMatchObject({
+      label: 'Status filter',
+      status: 'unreachable',
+      skipCode: 'UNREACHABLE',
+    });
+    expect(page.calls.some((call) => call.startsWith('selectOption:role=combobox[name="Status filter"]'))).toBe(false);
+  });
+
+  it('chooses a safe select option from a mixed option list', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Filters',
+      nodes: [
+        el({
+          tag: 'select',
+          attrs: { 'aria-label': 'Status filter' },
+          options: [
+            { value: '', label: 'Choose', selected: true },
+            { value: 'delete-now', label: 'Archive' },
+            { value: 'report', label: 'Export CSV' },
+            { value: 'open', label: 'Open' },
+          ],
+        }),
+      ],
+    });
+
+    const result = await runExplorer(page, baseRequest(), baseOptions());
+
+    expect(result.findings[0]).toMatchObject({ label: 'Status filter', status: 'executed' });
+    expect(page.calls).toContain('selectOption:role=combobox[name="Status filter"]:open');
+    expect(page.calls.some((call) => call.includes(':delete-now') || call.includes(':report'))).toBe(false);
   });
 });
 

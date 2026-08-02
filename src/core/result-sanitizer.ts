@@ -141,6 +141,7 @@ function sanitizeFrontierItem(candidate: FrontierItemV1): FrontierItemV1 {
     selectorHint: redactResultText(candidate.selectorHint),
     ...(candidate.skipReason ? { skipReason: redactResultText(candidate.skipReason) } : {}),
     ...(candidate.decisionReason ? { decisionReason: redactResultText(candidate.decisionReason) } : {}),
+    ...(candidate.optionValue ? { optionValue: redactResultText(candidate.optionValue) } : {}),
   };
 }
 
@@ -177,6 +178,7 @@ function sanitizeReplayStep(step: ReplayStepV1): ReplayStepV1 {
     candidateId: redactResultText(step.candidateId),
     ...(step.description ? { description: redactResultText(step.description) } : {}),
     selectorHint: redactResultText(step.selectorHint),
+    ...(step.optionValue ? { optionValue: redactResultText(step.optionValue) } : {}),
     urlBefore: redactResultUrl(step.urlBefore),
     ...(step.urlAfter ? { urlAfter: redactResultUrl(step.urlAfter) } : {}),
     ...(step.note ? { note: redactResultText(step.note) } : {}),
