@@ -100,7 +100,7 @@ export async function runExplorer(
     frontier: [],
     visitedFingerprints,
     visitOrder,
-    authState: request.credentials ? 'authenticated' : 'anonymous',
+    authState: request.credentials ? 'pending' : 'anonymous',
     authMode: request.credentials ? 'credentials' : 'none',
     budgets,
     coverage: createEmptyCoverage(),
@@ -178,6 +178,7 @@ export async function runExplorer(
             buildProgress('restoring', `기능 위치 복구 ${restoreResult.ok ? '완료' : '실패'}: ${redactor.text(candidate.label)}`, state, candidate),
           );
           if (!restoreResult.ok) {
+            markAuthLostAfterFailedRestore(state, checkpointToRestore);
             findings.set(candidate.candidateId, {
               candidateId: candidate.candidateId,
               label: redactor.text(candidate.label),
@@ -195,6 +196,7 @@ export async function runExplorer(
             });
             continue exploration;
           }
+          await confirmAuthAfterSuccessfulRestore(page, state, checkpointToRestore);
           urlBefore = page.url();
         }
         await executeCandidate(page, candidate);
@@ -564,6 +566,7 @@ function saveCheckpoint(
   options: RunExplorerOptions,
   checkpoints: RunCheckpointV1[],
 ): RunCheckpointV1 {
+  confirmAuthAtCheckpoint(page, state, replaySteps);
   const checkpoint = createCheckpoint(page, state, replaySteps, redactor, options);
   checkpoints.push(checkpoint);
   state.lastCheckpointId = checkpoint.checkpointId;
@@ -593,6 +596,52 @@ function isRestoreCheckpointMatch(
     checkpoint.authMode === state.authMode &&
     checkpoint.restoreStatus !== 'failed'
   );
+}
+
+function confirmAuthAtCheckpoint(page: AutomationPage, state: CrawlStateV1, replaySteps: ReplayStepV1[]): void {
+  if (state.authMode !== 'credentials' || state.authState !== 'pending') {
+    return;
+  }
+  if (replaySteps.length > 0 && hasRuntimeAuthEvidence(page.url())) {
+    state.authState = 'authenticated';
+  }
+}
+
+async function confirmAuthAfterSuccessfulRestore(
+  page: AutomationPage,
+  state: CrawlStateV1,
+  checkpoint: RunCheckpointV1,
+): Promise<void> {
+  if (state.authMode !== 'credentials' || state.authState !== 'pending' || checkpoint.authState !== 'pending') {
+    return;
+  }
+  if (checkpoint.replaySteps.length === 0 && !hasRuntimeAuthEvidence(page.url())) {
+    return;
+  }
+  if (hasRuntimeAuthEvidence(page.url()) || (await pageHasRuntimeAuthEvidence(page))) {
+    state.authState = 'authenticated';
+  }
+}
+
+function markAuthLostAfterFailedRestore(state: CrawlStateV1, checkpoint: RunCheckpointV1): void {
+  if (state.authMode === 'credentials' && checkpoint.authState === 'authenticated') {
+    state.authState = 'lost';
+  }
+}
+
+async function pageHasRuntimeAuthEvidence(page: AutomationPage): Promise<boolean> {
+  try {
+    return await page.evaluate<boolean, null>(() => {
+      const visibleText = document.body?.innerText ?? '';
+      return /\b(authenticated|protected|dashboard|signed\s+in|logged\s+in)\b/i.test(visibleText);
+    }, null);
+  } catch {
+    return false;
+  }
+}
+
+function hasRuntimeAuthEvidence(value: string): boolean {
+  return /\/(app|account|dashboard|protected|secure|settings|admin|profile)(?:[/?#]|$)/i.test(value);
 }
 
 function redactCrawlState(state: CrawlStateV1, redactor: ExplorerRedactor): CrawlStateV1 {

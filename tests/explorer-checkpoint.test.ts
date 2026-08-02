@@ -235,7 +235,7 @@ describe('explorer checkpoint recovery', () => {
       durationMs: 0,
       fullCrawl: expect.objectContaining({
         schemaVersion: 'crawl-state.v1',
-        authState: 'authenticated',
+        authState: 'pending',
         authMode: 'credentials',
       }),
       screenshots: expect.any(Array),
@@ -246,6 +246,9 @@ describe('explorer checkpoint recovery', () => {
       redactionVersion: 'explorer-redaction.v1',
     });
     expect(result.fullCrawl?.frontier).toHaveLength(1);
+    expect(result.checkpoints).not.toEqual(
+      expect.arrayContaining([expect.objectContaining({ authState: 'authenticated' })]),
+    );
     expect(serialized).not.toContain('contract-user');
     expect(serialized).not.toContain('contract-password');
     expect(serialized).not.toContain('result-secret');
@@ -295,6 +298,16 @@ describe('explorer checkpoint recovery', () => {
     expect(page.calls).toContain('click:#protected-action');
     expect(result.checkpoints.some((checkpoint) => checkpoint.url === detailUrl && checkpoint.restoreStatus === 'restored')).toBe(
       true,
+    );
+    expect(result.checkpoints[0]).toMatchObject({ url: seedUrl(), authState: 'pending', authMode: 'credentials' });
+    expect(result.checkpoints).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          url: detailUrl,
+          authState: 'authenticated',
+          authMode: 'credentials',
+        }),
+      ]),
     );
     expect(JSON.stringify(result.checkpoints)).not.toContain('Sup3rSecret!');
     expect(JSON.stringify(result.checkpoints)).not.toContain('qa-user@example.com');
@@ -347,11 +360,16 @@ describe('explorer checkpoint recovery', () => {
       sameOrigin: true,
     };
     const state = crawlState({ authState: 'authenticated', authMode: 'credentials' });
+    const pendingState = crawlState({ authState: 'pending', authMode: 'credentials' });
+    const lostState = crawlState({ authState: 'lost', authMode: 'credentials' });
     const anonymous = checkpoint({ checkpointId: 'anon', authState: 'anonymous', authMode: 'none' });
+    const pending = checkpoint({ checkpointId: 'pending', authState: 'pending', authMode: 'credentials' });
     const authenticated = checkpoint({ checkpointId: 'auth', authState: 'authenticated', authMode: 'credentials' });
 
     expect(findRestoreCheckpoint(candidate, state, [anonymous, authenticated], { url: (value) => value })).toBe(authenticated);
     expect(findRestoreCheckpoint(candidate, state, [anonymous], { url: (value) => value })).toBeUndefined();
+    expect(findRestoreCheckpoint(candidate, pendingState, [pending, authenticated], { url: (value) => value })).toBe(pending);
+    expect(findRestoreCheckpoint(candidate, lostState, [authenticated], { url: (value) => value })).toBeUndefined();
   });
 
   it('marks a branch unreachable with restore evidence when checkpoint reload fails', async () => {
@@ -367,7 +385,14 @@ describe('explorer checkpoint recovery', () => {
     page.clickHandlers.set('#to-detail', detailUrl);
     page.failGotoUrls.add(detailUrl);
 
-    const result = await runExplorer(page, baseRequest({ explorer: { budgets: { checkpointEveryActions: 1 } } }), baseOptions());
+    const result = await runExplorer(
+      page,
+      baseRequest({
+        credentials: { username: 'qa-user@example.com', password: 'Sup3rSecret!' },
+        explorer: { budgets: { checkpointEveryActions: 1 } },
+      }),
+      baseOptions(),
+    );
 
     expect(result.findings).toEqual(
       expect.arrayContaining([
@@ -384,6 +409,8 @@ describe('explorer checkpoint recovery', () => {
     expect(result.checkpoints.some((checkpoint) => checkpoint.url === detailUrl && checkpoint.restoreStatus === 'failed')).toBe(
       true,
     );
+    expect(result.fullCrawl?.authState).toBe('lost');
+    expect(result.fullCrawl?.authMode).toBe('credentials');
     expect(result.coverage.unreachable).toBe(1);
   });
 
