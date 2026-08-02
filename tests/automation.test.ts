@@ -45,6 +45,10 @@ class FakePage implements AutomationPage {
     this.calls.push(`fill:${selector}:${value}`);
   }
 
+  async selectOption(selector: string, value: string): Promise<void> {
+    this.calls.push(`selectOption:${selector}:${value}`);
+  }
+
   async screenshot(options: { path: string }): Promise<void> {
     this.calls.push(`screenshot:${options.path}`);
     this.afterScreenshot?.();

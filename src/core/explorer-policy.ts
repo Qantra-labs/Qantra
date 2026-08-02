@@ -45,6 +45,7 @@ export interface RawDiscoveredCandidate {
   role?: string | undefined;
   download?: boolean | undefined;
   disabled?: boolean | undefined;
+  optionValue?: string | undefined;
 }
 
 export function mergeExplorerBudgets(overrides?: Partial<ExplorerBudgetsV1>): ExplorerBudgetsV1 {
@@ -79,7 +80,8 @@ export function classifyCandidate(
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const writesState = raw.actionType === 'fill' || raw.actionType === 'submit' || raw.actionType === 'toggle';
+  const writesState =
+    raw.actionType === 'fill' || raw.actionType === 'select' || raw.actionType === 'submit' || raw.actionType === 'toggle';
   let mutationClass: ExplorerMutationClass = writesState ? 'non_destructive_write' : 'read';
   let skipCode: SkipCodeV1 | undefined;
   let skipReason: string | undefined;
@@ -88,6 +90,9 @@ export function classifyCandidate(
   if (raw.disabled) {
     skipCode = 'UNREACHABLE';
     skipReason = '비활성화된 컨트롤이라 자동 실행하지 않습니다.';
+  } else if (raw.actionType === 'select' && !raw.optionValue) {
+    skipCode = 'UNREACHABLE';
+    skipReason = '선택 가능한 안전 옵션이 없어 자동 실행하지 않습니다.';
   } else if (budgets.sameOriginOnly && !sameOrigin) {
     mutationClass = 'external';
     skipCode = 'SAME_ORIGIN_DENIED';
@@ -104,7 +109,7 @@ export function classifyCandidate(
     mutationClass = 'destructive';
     skipCode = 'FILE_UPLOAD';
     skipReason = '파일 업로드 또는 첨부 동작은 외부 상태를 바꿀 수 있어 건너뜁니다.';
-  } else if (raw.download || matchesAny(normalized, DOWNLOAD_PATTERNS)) {
+  } else if (raw.download || isNeutralSameOriginFileDownload(raw.href, seedUrl) || matchesAny(normalized, DOWNLOAD_PATTERNS)) {
     mutationClass = 'external';
     skipCode = 'DOWNLOAD';
     skipReason = '다운로드/내보내기 동작은 산출물 외부 부작용 가능성이 있어 건너뜁니다.';
@@ -135,6 +140,7 @@ export function classifyCandidate(
     ...(skipReason ? { skipReason } : {}),
     safeScore: skipCode ? 0 : 1,
     decisionReason: skipReason ?? '동일 출처의 비파괴 후보로 분류되어 자동 실행 대상입니다.',
+    ...(raw.optionValue !== undefined ? { optionValue: raw.optionValue } : {}),
   };
 }
 
@@ -196,6 +202,18 @@ export function redactSecrets(value: string, tokens: readonly string[]): string 
 function isSameOrigin(candidateUrl: string, seedUrl: string): boolean {
   try {
     return new URL(candidateUrl, seedUrl).origin === new URL(seedUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
+function isNeutralSameOriginFileDownload(candidateUrl: string | undefined, seedUrl: string): boolean {
+  if (!candidateUrl || !isSameOrigin(candidateUrl, seedUrl)) {
+    return false;
+  }
+  try {
+    const pathname = new URL(candidateUrl, seedUrl).pathname.toLowerCase();
+    return /\.(?:csv|xlsx|xls|zip|pdf|docx|pptx)$/.test(pathname);
   } catch {
     return false;
   }

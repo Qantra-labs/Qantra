@@ -60,6 +60,16 @@ describe('explorer policy contracts', () => {
     expect(candidate.mutationClass).toBe('external');
   });
 
+  it.each(['csv', 'xlsx', 'xls', 'zip', 'pdf', 'docx', 'pptx'])(
+    'blocks neutral same-origin .%s file links as downloads',
+    (extension) => {
+      const candidate = classify(raw({ label: 'Report', href: `https://eem.linkbiz.kr/reports/file.${extension}` }));
+
+      expect(candidate.skipCode).toBe('DOWNLOAD');
+      expect(candidate.mutationClass).toBe('external');
+    },
+  );
+
   it('fails closed when a candidate URL cannot be parsed', () => {
     const candidate = classify(raw({ href: 'http://[invalid-url]' }));
 

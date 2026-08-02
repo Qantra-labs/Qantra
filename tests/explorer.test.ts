@@ -19,6 +19,7 @@ interface FakeElementOptions {
   type?: string;
   disabled?: boolean;
   visible?: boolean;
+  options?: Array<{ value: string; disabled?: boolean; selected?: boolean }>;
 }
 
 class FakeElement {
@@ -29,6 +30,8 @@ class FakeElement {
   readonly type: string | undefined;
   readonly disabled: boolean;
   readonly isContentEditable: boolean;
+  readonly options: Array<{ value: string; disabled: boolean }>;
+  readonly selectedIndex: number;
   readonly style: { visibility: string; display: string };
   readonly rect: { width: number; height: number };
   private readonly attrs: Map<string, string>;
@@ -42,6 +45,11 @@ class FakeElement {
     this.disabled = options.disabled ?? false;
     this.isContentEditable =
       options.attrs?.contenteditable === '' || options.attrs?.contenteditable?.toLowerCase() === 'true';
+    this.options = (options.options ?? [{ value: '' }, { value: 'active' }]).map((option) => ({
+      value: option.value,
+      disabled: option.disabled ?? false,
+    }));
+    this.selectedIndex = Math.max(0, (options.options ?? []).findIndex((option) => option.selected));
     this.attrs = new Map(Object.entries(options.attrs ?? {}));
     this.style = {
       visibility: options.visible === false ? 'hidden' : 'visible',
@@ -70,6 +78,7 @@ class FakeExplorerPage implements AutomationPage {
   readonly calls: string[] = [];
   readonly clickHandlers = new Map<string, string>();
   readonly fillHandlers = new Map<string, string>();
+  readonly selectHandlers = new Map<string, string>();
   readonly pages = new Map<string, FakeDomPageDefinition>();
   currentUrl: string;
 
@@ -94,7 +103,22 @@ class FakeExplorerPage implements AutomationPage {
 
   async fill(selector: string, value: string): Promise<void> {
     this.calls.push(`fill:${selector}:${value}`);
+    if (this.elementFor(selector)?.tagName.toLowerCase() === 'select') {
+      throw new Error(`fill must not be used for select: ${selector}`);
+    }
     this.currentUrl = this.fillHandlers.get(selector) ?? this.currentUrl;
+  }
+
+  async selectOption(selector: string, value: string): Promise<void> {
+    this.calls.push(`selectOption:${selector}:${value}`);
+    const element = this.elementFor(selector);
+    if (!element || element.tagName.toLowerCase() !== 'select') {
+      throw new Error(`selector is not a select: ${selector}`);
+    }
+    if (!element.options.some((option) => option.value === value && !option.disabled)) {
+      throw new Error(`select option not available: ${selector}:${value}`);
+    }
+    this.currentUrl = this.selectHandlers.get(selector) ?? this.currentUrl;
   }
 
   async screenshot(): Promise<void> {
@@ -151,6 +175,10 @@ class FakeExplorerPage implements AutomationPage {
   on(): unknown {
     return undefined;
   }
+
+  private elementFor(selector: string): FakeElement | undefined {
+    return (this.pages.get(this.currentUrl)?.nodes ?? []).find((node) => selectorFor(node) === selector);
+  }
 }
 
 describe('runExplorer', () => {
@@ -189,7 +217,15 @@ describe('runExplorer', () => {
         el({ tag: 'div', attrs: { role: 'switch', 'aria-label': 'Show disabled' } }),
         el({ tag: 'summary', text: 'More filters' }),
         el({ tag: 'input', attrs: { name: 'keyword' } }),
-        el({ tag: 'select', attrs: { 'aria-label': 'Status' } }),
+        el({
+          tag: 'select',
+          attrs: { 'aria-label': 'Status' },
+          options: [
+            { value: '', selected: true },
+            { value: 'active' },
+            { value: 'danger', disabled: true },
+          ],
+        }),
         el({ tag: 'textarea', attrs: { placeholder: 'Memo' } }),
         el({ tag: 'div', text: 'Focusable action', attrs: { tabindex: '0' } }),
         el({ tag: 'div', text: 'Search editor', attrs: { contenteditable: 'true' } }),
@@ -234,7 +270,7 @@ describe('runExplorer', () => {
     expect(page.calls).toContain('click:role=switch[name="Show disabled"]');
     expect(page.calls).toContain('click:#refresh');
     expect(page.calls).toContain('fill:role=textbox[name="keyword"]:qantra-test');
-    expect(page.calls).toContain('fill:role=combobox[name="Status"]:qantra-test');
+    expect(page.calls).toContain('selectOption:role=combobox[name="Status"]:active');
     expect(page.calls).toContain('fill:role=textbox[name="Search editor"]:qantra-test');
     expect(page.calls.some((call) => call.startsWith('fill:textarea'))).toBe(false);
   });
@@ -457,7 +493,15 @@ describe('runExplorer', () => {
     page.pages.set('https://example.com/audit', {
       text: 'Audit',
       nodes: [
-        el({ tag: 'select', attrs: { 'aria-label': 'Status' } }),
+        el({
+          tag: 'select',
+          attrs: { 'aria-label': 'Status' },
+          options: [
+            { value: '', selected: true },
+            { value: 'open' },
+            { value: 'delete', disabled: true },
+          ],
+        }),
         el({ tag: 'button', id: 'open-log', text: 'Open log' }),
       ],
     });
@@ -528,6 +572,29 @@ describe('runExplorer', () => {
     expect(blockedClickHandler).not.toHaveBeenCalled();
     expect(blockedFillHandler).not.toHaveBeenCalled();
   });
+
+  it('executes select candidates with a safe non-disabled option instead of fill', async () => {
+    const page = new FakeExplorerPage(seedUrl(), {
+      text: 'Filters',
+      nodes: [
+        el({
+          tag: 'select',
+          attrs: { 'aria-label': 'Status filter' },
+          options: [
+            { value: '', selected: true },
+            { value: 'closed', disabled: true },
+            { value: 'open' },
+          ],
+        }),
+      ],
+    });
+
+    const result = await runExplorer(page, baseRequest(), baseOptions());
+
+    expect(result.findings[0]).toMatchObject({ label: 'Status filter', status: 'executed' });
+    expect(page.calls).toContain('selectOption:role=combobox[name="Status filter"]:open');
+    expect(page.calls.some((call) => call.startsWith('fill:role=combobox[name="Status filter"]'))).toBe(false);
+  });
 });
 
 function baseRequest(overrides: Partial<RunRequest> = {}): RunRequest {
@@ -555,6 +622,48 @@ function seedUrl(): string {
 
 function el(options: FakeElementOptions): FakeElement {
   return new FakeElement(options);
+}
+
+function selectorFor(node: FakeElement): string {
+  if (node.id) {
+    return `#${node.id}`;
+  }
+  const testId = node.getAttribute('data-testid');
+  if (testId) {
+    return `[data-testid="${testId.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+  }
+  const role = node.getAttribute('role') || inferRole(node);
+  const name = node.innerText || node.getAttribute('aria-label') || node.getAttribute('title') || node.getAttribute('name');
+  if (role && name) {
+    return `role=${role}[name="${name.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]`;
+  }
+  const tag = node.tagName.toLowerCase();
+  const attrName = node.getAttribute('name');
+  return attrName ? `${tag}[name="${attrName.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"]` : '';
+}
+
+function inferRole(node: FakeElement): string {
+  const tag = node.tagName.toLowerCase();
+  if (tag === 'a') {
+    return 'link';
+  }
+  if (tag === 'button') {
+    return 'button';
+  }
+  if (tag === 'select') {
+    return 'combobox';
+  }
+  if (tag === 'textarea' || node.isContentEditable) {
+    return 'textbox';
+  }
+  if (tag === 'input') {
+    const type = node.type?.toLowerCase() ?? '';
+    if (type === 'checkbox' || type === 'radio' || type === 'search') {
+      return type === 'search' ? 'searchbox' : type;
+    }
+    return 'textbox';
+  }
+  return '';
 }
 
 function restoreGlobal(key: 'document' | 'window' | 'CSS', value: unknown): void {

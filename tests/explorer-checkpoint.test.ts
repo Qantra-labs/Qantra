@@ -109,6 +109,13 @@ class RecoveryFakePage implements AutomationPage {
     }
   }
 
+  async selectOption(selector: string, value: string): Promise<void> {
+    this.calls.push(`selectOption:${selector}:${value}`);
+    if (!this.hasSelector(selector)) {
+      throw new Error(`selector not available: ${selector}`);
+    }
+  }
+
   async screenshot(): Promise<void> {
     this.calls.push('screenshot');
   }
@@ -235,7 +242,8 @@ describe('explorer checkpoint recovery', () => {
       durationMs: 0,
       fullCrawl: expect.objectContaining({
         schemaVersion: 'crawl-state.v1',
-        authState: 'pending',
+        authState: 'anonymous',
+        authIntent: 'credentials',
         authMode: 'credentials',
       }),
       screenshots: expect.any(Array),
@@ -299,7 +307,12 @@ describe('explorer checkpoint recovery', () => {
     expect(result.checkpoints.some((checkpoint) => checkpoint.url === detailUrl && checkpoint.restoreStatus === 'restored')).toBe(
       true,
     );
-    expect(result.checkpoints[0]).toMatchObject({ url: seedUrl(), authState: 'pending', authMode: 'credentials' });
+    expect(result.checkpoints[0]).toMatchObject({
+      url: seedUrl(),
+      authState: 'anonymous',
+      authIntent: 'credentials',
+      authMode: 'credentials',
+    });
     expect(result.checkpoints).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -587,6 +600,7 @@ function crawlState(overrides: Partial<CrawlStateV1> = {}): CrawlStateV1 {
     visitedFingerprints: ['fp-auth'],
     visitOrder: ['https://example.com/shared'],
     authState: 'anonymous',
+    authIntent: 'none',
     authMode: 'none',
     budgets: {
       maxDepth: 4,
@@ -625,6 +639,7 @@ function checkpoint(overrides: Partial<RunCheckpointV1> = {}): RunCheckpointV1 {
     frontierCursor: 1,
     replaySteps: [],
     authState: 'anonymous',
+    authIntent: 'none',
     authMode: 'none',
     frontierSnapshot: [],
     visitedFingerprints: ['fp-auth'],

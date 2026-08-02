@@ -40,6 +40,7 @@ interface DomCandidate {
   role?: string | undefined;
   download?: boolean | undefined;
   disabled?: boolean | undefined;
+  optionValue?: string | undefined;
 }
 
 interface ExplorerRedactor {
@@ -100,7 +101,8 @@ export async function runExplorer(
     frontier: [],
     visitedFingerprints,
     visitOrder,
-    authState: request.credentials ? 'pending' : 'anonymous',
+    authState: 'anonymous',
+    authIntent: request.credentials ? 'credentials' : 'none',
     authMode: request.credentials ? 'credentials' : 'none',
     budgets,
     coverage: createEmptyCoverage(),
@@ -214,6 +216,7 @@ export async function runExplorer(
           description: redactor.text(candidate.label),
           actionType: candidate.actionType,
           selectorHint: candidate.selectorHint,
+          ...(candidate.optionValue ? { optionValue: candidate.optionValue } : {}),
           urlBefore,
           urlAfter: page.url(),
         };
@@ -381,6 +384,7 @@ async function discoverCurrentPage(
         testId ? `[data-testid="${escapeAttribute(testId)}"]` : id || roleSelector(role, text) || attributeSelector(tag, element) || cssPath(element);
       const inputType = element.type || undefined;
       const actionType = inferActionType(element, tag, role, inputType);
+      const optionValue = tag === 'select' ? firstSafeOptionValue(element as HTMLSelectElement) : undefined;
       return {
         label: text || element.getAttribute('name') || element.getAttribute('placeholder') || selectorHint,
         selectorHint,
@@ -392,6 +396,7 @@ async function discoverCurrentPage(
         role,
         download: element.hasAttribute('download'),
         disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'),
+        optionValue,
       };
     });
 
@@ -434,7 +439,10 @@ async function discoverCurrentPage(
       if (tag === 'a' || role === 'link') {
         return 'navigate';
       }
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || element.isContentEditable) {
+      if (tag === 'select') {
+        return 'select';
+      }
+      if (tag === 'input' || tag === 'textarea' || element.isContentEditable) {
         return 'fill';
       }
       if (role === 'checkbox' || role === 'switch') {
@@ -475,6 +483,14 @@ async function discoverCurrentPage(
 
     function escapeAttribute(value: string): string {
       return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    }
+
+    function firstSafeOptionValue(element: HTMLSelectElement): string | undefined {
+      const options = Array.from(element.options);
+      const currentIndex = Math.max(0, element.selectedIndex);
+      const preferred = options.find((option, index) => index !== currentIndex && !option.disabled && option.value !== '');
+      const fallback = options.find((option) => !option.disabled && option.value !== '');
+      return preferred?.value || fallback?.value || undefined;
     }
   }, discoveryLimit);
 
@@ -518,6 +534,13 @@ async function discoverCurrentPage(
 }
 
 async function executeCandidate(page: AutomationPage, candidate: FrontierItemV1): Promise<void> {
+  if (candidate.actionType === 'select') {
+    if (!candidate.optionValue) {
+      throw new Error(`select candidate has no safe option: ${candidate.selectorHint}`);
+    }
+    await page.selectOption(candidate.selectorHint, candidate.optionValue);
+    return;
+  }
   if (candidate.actionType === 'fill') {
     await page.fill(candidate.selectorHint, 'qantra-test');
     return;
@@ -551,6 +574,7 @@ function createCheckpoint(
     frontierCursor: state.frontierCursor,
     replaySteps: replaySteps.map(redactor.replayStep),
     authState: state.authState,
+    authIntent: state.authIntent,
     authMode: state.authMode,
     frontierSnapshot: state.frontier.map(redactor.frontierItem),
     visitedFingerprints: [...state.visitedFingerprints],
@@ -599,11 +623,14 @@ function isRestoreCheckpointMatch(
 }
 
 function confirmAuthAtCheckpoint(page: AutomationPage, state: CrawlStateV1, replaySteps: ReplayStepV1[]): void {
-  if (state.authMode !== 'credentials' || state.authState !== 'pending') {
+  if (state.authIntent !== 'credentials' || replaySteps.length === 0) {
     return;
   }
-  if (replaySteps.length > 0 && hasRuntimeAuthEvidence(page.url())) {
+  state.authMode = 'credentials';
+  if (hasRuntimeAuthEvidence(page.url())) {
     state.authState = 'authenticated';
+  } else if (state.authState === 'anonymous') {
+    state.authState = 'pending';
   }
 }
 
@@ -612,19 +639,19 @@ async function confirmAuthAfterSuccessfulRestore(
   state: CrawlStateV1,
   checkpoint: RunCheckpointV1,
 ): Promise<void> {
-  if (state.authMode !== 'credentials' || state.authState !== 'pending' || checkpoint.authState !== 'pending') {
+  if (state.authIntent !== 'credentials' || checkpoint.replaySteps.length === 0) {
     return;
   }
-  if (checkpoint.replaySteps.length === 0 && !hasRuntimeAuthEvidence(page.url())) {
-    return;
-  }
+  state.authMode = 'credentials';
   if (hasRuntimeAuthEvidence(page.url()) || (await pageHasRuntimeAuthEvidence(page))) {
     state.authState = 'authenticated';
+  } else if (state.authState === 'anonymous') {
+    state.authState = 'pending';
   }
 }
 
 function markAuthLostAfterFailedRestore(state: CrawlStateV1, checkpoint: RunCheckpointV1): void {
-  if (state.authMode === 'credentials' && checkpoint.authState === 'authenticated') {
+  if (state.authIntent === 'credentials' && checkpoint.authState === 'authenticated') {
     state.authState = 'lost';
   }
 }
@@ -641,7 +668,7 @@ async function pageHasRuntimeAuthEvidence(page: AutomationPage): Promise<boolean
 }
 
 function hasRuntimeAuthEvidence(value: string): boolean {
-  return /\/(app|account|dashboard|protected|secure|settings|admin|profile)(?:[/?#]|$)/i.test(value);
+  return /\/(account|protected|secure|settings|admin|profile)(?:[/?#]|$)/i.test(value);
 }
 
 function redactCrawlState(state: CrawlStateV1, redactor: ExplorerRedactor): CrawlStateV1 {
@@ -713,6 +740,13 @@ async function restoreCheckpoint(
 }
 
 async function executeReplayStep(page: AutomationPage, step: ReplayStepV1): Promise<void> {
+  if (step.actionType === 'select') {
+    if (!step.optionValue) {
+      throw new Error(`select replay step has no safe option: ${step.selectorHint}`);
+    }
+    await page.selectOption(step.selectorHint, step.optionValue);
+    return;
+  }
   if (step.actionType === 'fill') {
     await page.fill(step.selectorHint, 'qantra-test');
     return;
@@ -814,6 +848,7 @@ function createExplorerRedactor(secretTokens: string[]): ExplorerRedactor {
     ...(step.description ? { description: text(step.description) } : {}),
     actionType: step.actionType,
     selectorHint: text(step.selectorHint),
+    ...(step.optionValue ? { optionValue: text(step.optionValue) } : {}),
     urlBefore: url(step.urlBefore),
     ...(step.urlAfter ? { urlAfter: url(step.urlAfter) } : {}),
     ...(step.note ? { note: text(step.note) } : {}),
@@ -825,6 +860,7 @@ function createExplorerRedactor(secretTokens: string[]): ExplorerRedactor {
     selectorHint: text(candidate.selectorHint),
     ...(candidate.skipReason ? { skipReason: text(candidate.skipReason) } : {}),
     ...(candidate.decisionReason ? { decisionReason: text(candidate.decisionReason) } : {}),
+    ...(candidate.optionValue ? { optionValue: text(candidate.optionValue) } : {}),
   });
   const finding = (item: FunctionFindingV1): FunctionFindingV1 => ({
     ...item,

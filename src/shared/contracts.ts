@@ -55,7 +55,7 @@ export type SkipCodeV1 =
   | 'UNREACHABLE'
   | 'REDACTED_SECRET';
 
-export type ExplorerActionType = 'click' | 'fill' | 'submit' | 'navigate' | 'toggle' | 'open';
+export type ExplorerActionType = 'click' | 'fill' | 'select' | 'submit' | 'navigate' | 'toggle' | 'open';
 export type ExplorerMutationClass = 'read' | 'non_destructive_write' | 'destructive' | 'external';
 
 export interface ExplorerBudgetsV1 {
@@ -81,6 +81,7 @@ export interface FrontierItemV1 {
   skipReason?: string;
   safeScore?: number;
   decisionReason?: string;
+  optionValue?: string;
 }
 
 export interface ReplayStepV1 {
@@ -88,6 +89,7 @@ export interface ReplayStepV1 {
   description?: string;
   actionType: FrontierItemV1['actionType'];
   selectorHint: string;
+  optionValue?: string;
   urlBefore: string;
   urlAfter?: string;
   note?: string;
@@ -119,6 +121,7 @@ export interface CrawlStateV1 {
   visitedFingerprints: string[];
   visitOrder: string[];
   authState: 'anonymous' | 'pending' | 'authenticated' | 'lost';
+  authIntent: 'none' | 'credentials';
   authMode: 'none' | 'credentials' | 'session-replay';
   lastCheckpointId?: string;
   budgets: ExplorerBudgetsV1;
@@ -135,6 +138,7 @@ export interface RunCheckpointV1 {
   frontierCursor: number;
   replaySteps: ReplayStepV1[];
   authState: CrawlStateV1['authState'];
+  authIntent: CrawlStateV1['authIntent'];
   authMode: CrawlStateV1['authMode'];
   frontierSnapshot: FrontierItemV1[];
   visitedFingerprints: string[];
