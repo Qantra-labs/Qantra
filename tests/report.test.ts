@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import { analyzeResult, type ExecutionEvidence } from '../src/core/analyzer';
 import { buildReportVariables, generateReport, replaceReportTokens, writeOfficeReport } from '../src/core/report';
+import { formatExplorerPresentation } from '../src/shared/explorer-presentation';
 import type { QaPlan, QaTestResult } from '../src/shared/contracts';
 
 const REAL_EEM_TEMPLATE_PATH =
@@ -130,6 +131,98 @@ describe('report engine', () => {
     expect(output.explorer?.budgets.maxActions).toBe(2);
   });
 
+  it('marks explorer FAIL with unreachable findings as a failed high-severity QA result', () => {
+    const plan: QaPlan = {
+      title: 'Explorer unreachable regression',
+      purpose: 'Explorer status must drive top-level result',
+      actions: [],
+      expected: 'All safe explorer functions are reachable',
+    };
+    const evidence: ExecutionEvidence = {
+      url: 'https://example.test/login',
+      startedAt: '2026-08-02T00:00:00.000Z',
+      finishedAt: '2026-08-02T00:00:01.000Z',
+      durationMs: 1000,
+      steps: [],
+      screenshots: [],
+      consoleErrors: [],
+      networkErrors: [],
+      artifactDirectory: '/tmp/qantra-report',
+      explorer: {
+        ...createExplorerResult(),
+        status: 'FAIL',
+        coverage: {
+          ...createExplorerResult().coverage,
+          failed: 0,
+          unreachable: 1,
+        },
+        findings: [
+          {
+            candidateId: 'admin',
+            label: 'Admin',
+            status: 'unreachable',
+            decisionReason: '체크포인트 복원 후 후보 origin에 도달하지 못했습니다.',
+            mutationClass: 'read',
+            sameOrigin: true,
+            skipCode: 'UNREACHABLE',
+            pageUrl: 'https://example.test/admin',
+            fingerprint: 'fp-admin',
+          },
+        ],
+      },
+    };
+
+    const result = analyzeResult(plan, evidence);
+
+    expect(result.status).toBe('FAIL');
+    expect(result.severity).toBe('HIGH');
+    expect(result.actual).toContain('Admin 기능 탐색 도달 불가');
+  });
+
+  it('deep-redacts raw explorer URL, text, artifact, checkpoint, and evidence fields before JSON and PPTX output', async () => {
+    const artifactDirectory = await tempDirectory();
+    const explorer = createSecretExplorerResult();
+    const result = createResult({
+      artifactDirectory,
+      id: 'secret-explorer',
+      status: 'PASS',
+      severity: 'LOW',
+      steps: [],
+      screenshots: [],
+      consoleErrors: [],
+      networkErrors: [],
+      explorer,
+    });
+
+    const jsonPath = await generateReport(result);
+    const jsonOutput = await readFile(jsonPath, 'utf8');
+    const parsed = JSON.parse(jsonOutput) as QaTestResult;
+    const variables = buildReportVariables(result);
+    const templatePath = path.join(artifactDirectory, 'secret-explorer-template.pptx');
+    createTemplate(templatePath, [
+      [
+        'ppt/slides/slide1.xml',
+        '<root>{{TITLE}} {{URL}} {{ACTUAL}} {{EXPLORER_COVERAGE}} {{EXPLORER_SKIPPED_BY_CODE}} {{NETWORK_ERRORS}}</root>',
+      ],
+    ]);
+    const pptxPath = await writeOfficeReport(result, templatePath);
+    const pptxOutput = new AdmZip(pptxPath).readAsText('ppt/slides/slide1.xml');
+    const combined = [jsonOutput, JSON.stringify(variables), pptxOutput].join('\n');
+
+    expect(parsed.explorer?.url).toBe('https://example.test/start?safe=1');
+    expect(parsed.explorer?.fullCrawl?.currentUrl).toBe('https://example.test/current?safe=1');
+    expect(parsed.explorer?.fullCrawl?.frontier[0]?.origin).toBe('https://example.test/frontier?safe=1');
+    expect(parsed.explorer?.fullCrawl?.visitOrder).toEqual(['https://example.test/visited?safe=1']);
+    expect(parsed.explorer?.fullCrawl?.currentFingerprint).toBe('fingerprint-redacted=[REDACTED]');
+    expect(parsed.explorer?.checkpoints[0]?.checkpointId).toBe('checkpoint-redacted=[REDACTED]');
+    expect(parsed.explorer?.findings[0]?.evidence).toEqual({ consoleErrors: 1, networkErrors: 2 });
+    expect(parsed.explorer?.coverage.unreachable).toBe(1);
+    expect(parsed.explorer?.artifactDirectory).toBe('/tmp/qantra/redacted=[REDACTED]');
+    expect(combined).not.toMatch(/raw-user|raw-pass|raw-token|raw-bearer-token|Bearer raw/i);
+    expect(combined).not.toMatch(/access_token=|password=|api_key=|token=raw|secret=raw/i);
+    expect(combined).toContain('Bearer [REDACTED]');
+  });
+
   it.each(['.pptx', '.docx', '.xlsx'])('renders Open XML tokens for %s templates', async (extension) => {
     const artifactDirectory = await tempDirectory();
     const templatePath = path.join(artifactDirectory, `template${extension}`);
@@ -185,6 +278,12 @@ describe('report engine', () => {
     );
     expect(variables.EXPLORER_SKIPPED_BY_CODE).toBe('BUDGET_EXHAUSTED: 2');
     expect(variables.EXPLORER_BUDGETS).toContain('maxActions=2');
+    expect(formatExplorerPresentation(result)).toMatchObject({
+      coverage:
+        '커버리지 40% · 발견 5개 · 안전 실행 가능 5개 · 실행 2개 · 실패 0개 · 스킵 2개 · 도달 불가 1개 · 루프 3개',
+      skippedByCode: 'BUDGET_EXHAUSTED: 2',
+      budgets: expect.stringContaining('maxActions=2'),
+    });
   });
 
   it('renders empty explorer placeholders for legacy explorer payloads without coverage', () => {
@@ -733,5 +832,125 @@ function createExplorerResult(): NonNullable<QaTestResult['explorer']> {
       checkpointEveryActions: 3,
       sameOriginOnly: true,
     },
+  } as unknown as NonNullable<QaTestResult['explorer']>;
+}
+
+function createSecretExplorerResult(): NonNullable<QaTestResult['explorer']> {
+  const secretUrl = 'https://raw-user:raw-pass@example.test/start?access_token=raw-token&safe=1';
+  return {
+    ...createExplorerResult(),
+    status: 'FAIL',
+    title: 'Explorer Bearer raw-bearer-token title',
+    purpose: 'Purpose contains password=raw-pass',
+    url: secretUrl,
+    seedUrl: secretUrl,
+    finalUrl: 'https://raw-user:raw-pass@example.test/final?token=raw-token&safe=1',
+    fullCrawl: {
+      schemaVersion: 'crawl-state.v1',
+      runId: 'run-password=raw-pass',
+      sessionId: 'session-token=raw-token',
+      seedUrl: secretUrl,
+      currentUrl: 'https://raw-user:raw-pass@example.test/current?api_key=raw-token&safe=1',
+      currentFingerprint: 'fingerprint-password=raw-pass',
+      frontierCursor: 1,
+      frontier: [
+        {
+          candidateId: 'candidate-token=raw-token',
+          fingerprint: 'frontier-secret=raw-token',
+          origin: 'https://raw-user:raw-pass@example.test/frontier?secret=raw-token&safe=1',
+          label: 'Open Bearer raw-bearer-token panel',
+          selectorHint: 'button[aria-label="password=raw-pass"]',
+          actionType: 'click',
+          mutationClass: 'read',
+          sameOrigin: true,
+          skipReason: 'Authorization Bearer raw-bearer-token required',
+          decisionReason: 'URL https://raw-user:raw-pass@example.test/reason?token=raw-token blocked',
+        },
+      ],
+      visitedFingerprints: ['visited-password=raw-pass'],
+      visitOrder: ['https://raw-user:raw-pass@example.test/visited?password=raw-pass&safe=1'],
+      authState: 'authenticated',
+      authMode: 'credentials',
+      budgets: createExplorerResult().budgets,
+      coverage: createExplorerResult().coverage,
+    },
+    screenshots: ['screens/access_token=raw-token/Bearer raw-bearer-token.png'],
+    consoleErrors: [
+      {
+        type: 'error Bearer raw-bearer-token',
+        text: 'Console at https://raw-user:raw-pass@example.test/console?access_token=raw-token',
+        timestamp: '2026-08-02T00:00:00.000Z',
+      },
+    ],
+    networkErrors: [
+      {
+        method: 'POST Bearer raw-bearer-token',
+        url: 'https://raw-user:raw-pass@example.test/api?token=raw-token&safe=1',
+        status: 500,
+        statusText: 'Bearer raw-bearer-token rejected',
+        failure: 'failed with password=raw-pass',
+        timestamp: '2026-08-02T00:00:00.000Z',
+      },
+    ],
+    artifactDirectory: '/tmp/qantra/password=raw-pass',
+    findings: [
+      {
+        candidateId: 'finding-token=raw-token',
+        label: 'Finding Bearer raw-bearer-token',
+        status: 'unreachable',
+        decisionReason: 'Could not reach https://raw-user:raw-pass@example.test/admin?access_token=raw-token',
+        mutationClass: 'read',
+        sameOrigin: true,
+        skipCode: 'UNREACHABLE',
+        pageUrl: 'https://raw-user:raw-pass@example.test/admin?token=raw-token&safe=1',
+        fingerprint: 'finding-fingerprint-secret=raw-token',
+        screenshot: 'finding/access_token=raw-token.png',
+        evidence: {
+          consoleErrors: 1,
+          networkErrors: 2,
+        },
+      },
+    ],
+    checkpoints: [
+      {
+        schemaVersion: 'run-checkpoint.v1',
+        checkpointId: 'checkpoint-password=raw-pass',
+        createdAt: '2026-08-02T00:00:00.000Z',
+        runId: 'run-password=raw-pass',
+        url: 'https://raw-user:raw-pass@example.test/checkpoint?access_token=raw-token&safe=1',
+        fingerprint: 'checkpoint-fingerprint-secret=raw-token',
+        frontierCursor: 1,
+        replaySteps: [
+          {
+            candidateId: 'candidate-token=raw-token',
+            description: 'Replay Bearer raw-bearer-token',
+            actionType: 'click',
+            selectorHint: 'a[href*="access_token=raw-token"]',
+            urlBefore: 'https://raw-user:raw-pass@example.test/before?token=raw-token&safe=1',
+            urlAfter: 'https://raw-user:raw-pass@example.test/after?password=raw-pass&safe=1',
+            note: 'Authorization Bearer raw-bearer-token',
+          },
+        ],
+        authState: 'authenticated',
+        authMode: 'credentials',
+        frontierSnapshot: [
+          {
+            candidateId: 'snapshot-token=raw-token',
+            fingerprint: 'snapshot-fingerprint-secret=raw-token',
+            origin: 'https://raw-user:raw-pass@example.test/snapshot?api_key=raw-token&safe=1',
+            label: 'Snapshot password=raw-pass',
+            selectorHint: '#snapshot-password=raw-pass',
+            actionType: 'open',
+            mutationClass: 'read',
+            sameOrigin: true,
+            skipReason: 'skip Bearer raw-bearer-token',
+            decisionReason: 'reason access_token=raw-token',
+          },
+        ],
+        visitedFingerprints: ['visited-token=raw-token'],
+        restoreStatus: 'failed',
+        restoreFailureReason: 'Restore Bearer raw-bearer-token failed',
+      },
+    ],
   } as unknown as NonNullable<QaTestResult['explorer']>;
 }

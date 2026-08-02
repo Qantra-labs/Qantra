@@ -3,7 +3,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import type { FunctionFindingV1, QaTestResult } from '../shared/contracts.js';
-import { redactResultText, redactResultUrl } from './analyzer.js';
+import { formatExplorerPresentation } from '../shared/explorer-presentation.js';
+import { sanitizeQaTestResult } from './result-sanitizer.js';
 
 const SUPPORTED_TEMPLATE_EXTENSIONS = new Set(['.pptx', '.docx', '.xlsx']);
 const POWERPOINT_EXTENSION = '.pptx';
@@ -52,7 +53,7 @@ export async function generateReport(result: QaTestResult, templatePath?: string
 export async function writeJsonResult(result: QaTestResult): Promise<string> {
   const outputPath = path.resolve(result.artifactDirectory, `${safeFileName(result.id || result.title)}.json`);
   await mkdir(path.dirname(outputPath), { recursive: true });
-  await writeFile(outputPath, `${JSON.stringify(redactReportResult(result), null, 2)}\n`, 'utf8');
+  await writeFile(outputPath, `${JSON.stringify(sanitizeQaTestResult(result), null, 2)}\n`, 'utf8');
   return outputPath;
 }
 
@@ -70,7 +71,7 @@ export async function writeOfficeReport(result: QaTestResult, templatePath: stri
   await mkdir(path.dirname(outputPath), { recursive: true });
 
   const zip = new AdmZip(templatePath);
-  const safeResult = redactReportResult(result);
+  const safeResult = sanitizeQaTestResult(result);
   const variables = buildReportVariables(safeResult);
 
   for (const entry of zip.getEntries()) {
@@ -94,7 +95,8 @@ export async function writeOfficeReport(result: QaTestResult, templatePath: stri
 }
 
 export function buildReportVariables(result: QaTestResult): ReportVariables {
-  const safeResult = redactReportResult(result);
+  const safeResult = sanitizeQaTestResult(result);
+  const explorer = formatExplorerPresentation(safeResult);
   return {
     TITLE: safeResult.title,
     STATUS: safeResult.status,
@@ -108,79 +110,12 @@ export function buildReportVariables(result: QaTestResult): ReportVariables {
     CONSOLE_ERRORS: safeResult.consoleErrors.map((error) => `[${error.timestamp}] ${error.type}: ${error.text}`).join('\n'),
     NETWORK_ERRORS: safeResult.networkErrors.map(formatNetworkError).join('\n'),
     SCREENSHOTS: safeResult.screenshots.join('\n'),
-    EXPLORER_COVERAGE: formatExplorerCoverage(safeResult),
-    EXPLORER_SKIPPED_BY_CODE: formatExplorerSkippedByCode(safeResult),
-    EXPLORER_BUDGETS: formatExplorerBudgets(safeResult),
+    EXPLORER_COVERAGE: explorer.coverage,
+    EXPLORER_SKIPPED_BY_CODE: explorer.skippedByCode,
+    EXPLORER_BUDGETS: explorer.budgets,
     STARTED_AT: safeResult.startedAt,
     FINISHED_AT: safeResult.finishedAt,
     DURATION_MS: String(safeResult.durationMs),
-  };
-}
-
-function redactReportResult(result: QaTestResult): QaTestResult {
-  return {
-    ...result,
-    title: redactResultText(result.title),
-    purpose: redactResultText(result.purpose),
-    url: redactResultUrl(result.url),
-    expected: redactResultText(result.expected),
-    actual: redactResultText(result.actual),
-    steps: result.steps.map((step) => ({
-      ...step,
-      description: redactResultText(step.description),
-      ...(step.error ? { error: redactResultText(step.error) } : {}),
-      ...(step.pageUrl ? { pageUrl: redactResultUrl(step.pageUrl) } : {}),
-      ...(step.breadcrumb ? { breadcrumb: redactResultText(step.breadcrumb) } : {}),
-    })),
-    reproductionSteps: result.reproductionSteps.map(redactResultText),
-    consoleErrors: result.consoleErrors.map((error) => ({
-      ...error,
-      text: redactResultText(error.text),
-    })),
-    networkErrors: result.networkErrors.map((error) => ({
-      ...error,
-      url: redactResultUrl(error.url),
-      ...(error.statusText ? { statusText: redactResultText(error.statusText) } : {}),
-      ...(error.failure ? { failure: redactResultText(error.failure) } : {}),
-    })),
-    ...(result.explorer
-      ? {
-          explorer: {
-            ...result.explorer,
-            seedUrl: redactResultUrl(result.explorer.seedUrl),
-            finalUrl: redactResultUrl(result.explorer.finalUrl),
-            findings:
-              result.explorer.findings?.map((finding) => ({
-                ...finding,
-                label: redactResultText(finding.label),
-                decisionReason: redactResultText(finding.decisionReason),
-                ...(finding.pageUrl ? { pageUrl: redactResultUrl(finding.pageUrl) } : {}),
-              })) ?? result.explorer.findings,
-            checkpoints: result.explorer.checkpoints.map((checkpoint) => ({
-              ...checkpoint,
-              url: redactResultUrl(checkpoint.url),
-              ...(checkpoint.restoreFailureReason
-                ? { restoreFailureReason: redactResultText(checkpoint.restoreFailureReason) }
-                : {}),
-              replaySteps: checkpoint.replaySteps.map((step) => ({
-                ...step,
-                urlBefore: redactResultUrl(step.urlBefore),
-                ...(step.urlAfter ? { urlAfter: redactResultUrl(step.urlAfter) } : {}),
-                selectorHint: redactResultText(step.selectorHint),
-                ...(step.note ? { note: redactResultText(step.note) } : {}),
-              })),
-              frontierSnapshot: checkpoint.frontierSnapshot.map((candidate) => ({
-                ...candidate,
-                origin: redactResultUrl(candidate.origin),
-                label: redactResultText(candidate.label),
-                selectorHint: redactResultText(candidate.selectorHint),
-                ...(candidate.skipReason ? { skipReason: redactResultText(candidate.skipReason) } : {}),
-                ...(candidate.decisionReason ? { decisionReason: redactResultText(candidate.decisionReason) } : {}),
-              })),
-            })),
-          },
-        }
-      : {}),
   };
 }
 
@@ -195,66 +130,6 @@ function formatNetworkError(error: QaTestResult['networkErrors'][number]): strin
   const status = error.status === undefined ? 'NO_STATUS' : `${error.status} ${error.statusText ?? ''}`.trim();
   const failure = error.failure ? ` - ${error.failure}` : '';
   return `[${error.timestamp}] ${error.method} ${error.url} ${status}${failure}`;
-}
-
-function formatExplorerCoverage(result: QaTestResult): string {
-  const coverage = result.explorer?.coverage;
-  if (!coverage) {
-    return '';
-  }
-
-  return [
-    formatCount('커버리지', coverage.coveragePct, '%'),
-    formatCount('발견', coverage.discovered, '개'),
-    formatCount('안전 실행 가능', coverage.safeExecutable, '개'),
-    formatCount('실행', coverage.executed, '개'),
-    formatCount('실패', coverage.failed, '개'),
-    formatCount('스킵', coverage.skipped, '개'),
-    formatCount('도달 불가', coverage.unreachable, '개'),
-    formatCount('루프', coverage.looped, '개'),
-  ]
-    .filter(Boolean)
-    .join(' · ');
-}
-
-function formatCount(label: string, value: number | undefined, suffix: string): string {
-  return value === undefined ? '' : `${label} ${value}${suffix}`;
-}
-
-function formatExplorerSkippedByCode(result: QaTestResult): string {
-  const skippedByCode = result.explorer?.coverage?.skippedByCode;
-  if (!skippedByCode || Object.keys(skippedByCode).length === 0) {
-    return '';
-  }
-
-  return Object.entries(skippedByCode)
-    .filter((entry): entry is [string, number] => entry[1] !== undefined)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([code, count]) => `${code}: ${count}`)
-    .join('\n');
-}
-
-function formatExplorerBudgets(result: QaTestResult): string {
-  const budgets = result.explorer?.budgets;
-  if (!budgets) {
-    return '';
-  }
-
-  return [
-    formatBudget('maxDepth', budgets.maxDepth),
-    formatBudget('maxPages', budgets.maxPages),
-    formatBudget('maxActions', budgets.maxActions),
-    formatBudget('maxRetriesPerCandidate', budgets.maxRetriesPerCandidate),
-    formatBudget('maxElapsedMs', budgets.maxElapsedMs),
-    formatBudget('checkpointEveryActions', budgets.checkpointEveryActions),
-    formatBudget('sameOriginOnly', budgets.sameOriginOnly),
-  ]
-    .filter(Boolean)
-    .join(' · ');
-}
-
-function formatBudget(label: string, value: number | boolean | undefined): string {
-  return value === undefined ? '' : `${label}=${value}`;
 }
 
 function createSplitTokenPattern(token: ReportToken): RegExp {
@@ -494,10 +369,11 @@ function formatPptxExplorerContext(result: QaTestResult): string {
     return '';
   }
 
+  const explorer = formatExplorerPresentation(result);
   const sections = [
-    `탐색 요약: ${formatExplorerCoverage(result)}`,
-    formatExplorerSkippedByCode(result) ? `스킵 코드: ${formatExplorerSkippedByCode(result).replaceAll('\n', ', ')}` : '',
-    `예산: ${formatExplorerBudgets(result)}`,
+    `탐색 요약: ${explorer.coverage}`,
+    explorer.skippedByCode ? `스킵 코드: ${explorer.skippedByCode.replaceAll('\n', ', ')}` : '',
+    `예산: ${explorer.budgets}`,
   ].filter(Boolean);
   return sections.join('\n');
 }

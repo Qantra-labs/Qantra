@@ -1,4 +1,5 @@
 import type { CoverageSummaryV1, FunctionFindingV1, QaTestResult, RunProgress, RunRequest, SkipCodeV1, TestStatus } from '../shared/contracts';
+import { formatExplorerPresentation } from '../shared/explorer-presentation';
 
 type PhaseTone = 'idle' | 'active' | 'success' | 'danger';
 type WorkspaceView = 'runner' | 'report';
@@ -245,7 +246,7 @@ function renderResult(result: QaTestResult): void {
   severityValue.textContent = result.severity;
   expectedText.textContent = redactCredentials(result.expected);
   const coverage = normalizeCoverage(result);
-  actualText.textContent = redactCredentials(formatActualWithExplorer(result, coverage));
+  actualText.textContent = redactCredentials(formatActualWithExplorer(result));
   renderCoverageSummary(coverage);
   renderExplorerFindings(result.explorer?.findings ?? []);
 
@@ -468,16 +469,14 @@ function numericDefault(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
-function formatActualWithExplorer(result: QaTestResult, coverage: CoverageSummaryV1 | undefined): string {
-  if (!coverage) {
+function formatActualWithExplorer(result: QaTestResult): string {
+  const explorer = formatExplorerPresentation(result);
+  if (!explorer.coverage) {
     return result.actual;
   }
 
-  return [
-    result.actual,
-    `자동 탐색 커버리지: ${coverage.coveragePct}%`,
-    `발견 ${coverage.discovered}개 · 안전 실행 가능 ${coverage.safeExecutable}개 · 실행 ${coverage.executed}개 · 실패 ${coverage.failed}개 · 스킵 ${coverage.skipped}개 · 접근 불가 ${coverage.unreachable}개 · 루프 ${coverage.looped}개`,
-  ].join('\n');
+  const explorerLines = [explorer.coverage, explorer.skippedByCode, explorer.budgets].filter(Boolean);
+  return [result.actual, ...explorerLines].join('\n');
 }
 
 function renderCoverageSummary(coverage: CoverageSummaryV1 | undefined): void {

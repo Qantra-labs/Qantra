@@ -10,6 +10,9 @@ import type {
   TestStatus,
   ExplorerResultV1,
 } from '../shared/contracts';
+import { redactResultText, sanitizeExecutionEvidence } from './result-sanitizer';
+
+export { redactResultText, redactResultUrl } from './result-sanitizer';
 
 export interface ExecutionEvidence {
   url: string;
@@ -52,67 +55,18 @@ export function analyzeResult(plan: QaPlan, evidence: ExecutionEvidence): QaTest
   };
 }
 
-export function redactResultUrl(value: string): string {
-  const withoutCredentialValues = redactUrlUserinfo(value);
-  try {
-    const parsed = new URL(withoutCredentialValues);
-    parsed.username = '';
-    parsed.password = '';
-    for (const key of [...parsed.searchParams.keys()]) {
-      if (isSensitiveUrlParam(key)) {
-        parsed.searchParams.delete(key);
-      }
-    }
-    return parsed.toString();
-  } catch {
-    return redactLooseSecrets(withoutCredentialValues);
-  }
-}
-
-export function redactResultText(value: string): string {
-  return redactLooseSecrets(redactUrlUserinfo(value).replace(/https?:\/\/[^\s"'<>]+/gi, (url) => redactResultUrl(url)));
-}
-
-function redactLooseSecrets(value: string): string {
-  return value
-    .replace(
-      /\b(access_token|refresh_token|id_token|api[_-]?key|token|secret|password|passwd|pwd|auth|authorization|code)=([^&\s"'<>]+)/gi,
-      '$1=[REDACTED]',
-    )
-    .replace(/\b(bearer\s+)[a-z0-9._~+/=-]+/gi, '$1[REDACTED]');
-}
-
-function sanitizeExecutionEvidence(evidence: ExecutionEvidence): ExecutionEvidence {
-  return {
-    ...evidence,
-    url: redactResultUrl(evidence.url),
-    steps: evidence.steps.map((step) => ({
-      ...step,
-      description: redactResultText(step.description),
-      ...(step.error ? { error: redactResultText(step.error) } : {}),
-      ...(step.pageUrl ? { pageUrl: redactResultUrl(step.pageUrl) } : {}),
-      ...(step.breadcrumb ? { breadcrumb: redactResultText(step.breadcrumb) } : {}),
-    })),
-    consoleErrors: evidence.consoleErrors.map((error) => ({
-      ...error,
-      text: redactResultText(error.text),
-    })),
-    networkErrors: evidence.networkErrors.map((error) => ({
-      ...error,
-      url: redactResultUrl(error.url),
-      ...(error.statusText ? { statusText: redactResultText(error.statusText) } : {}),
-      ...(error.failure ? { failure: redactResultText(error.failure) } : {}),
-    })),
-    ...(evidence.fatalError ? { fatalError: redactResultText(evidence.fatalError) } : {}),
-  };
-}
-
 function determineStatus(evidence: ExecutionEvidence): TestStatus {
   if (evidence.fatalError) {
     return 'ERROR';
   }
 
-  if (evidence.explorer && evidence.explorer.coverage.failed > 0) {
+  if (
+    evidence.explorer &&
+    (evidence.explorer.status === 'FAIL' ||
+      evidence.explorer.coverage.failed > 0 ||
+      evidence.explorer.coverage.unreachable > 0 ||
+      evidence.explorer.findings.some((finding) => finding.status === 'unreachable'))
+  ) {
     return 'FAIL';
   }
 
@@ -136,7 +90,13 @@ function determineSeverity(status: TestStatus, evidence: ExecutionEvidence): Sev
     return 'CRITICAL';
   }
 
-  if (evidence.explorer && evidence.explorer.coverage.failed > 0) {
+  if (
+    evidence.explorer &&
+    (evidence.explorer.status === 'FAIL' ||
+      evidence.explorer.coverage.failed > 0 ||
+      evidence.explorer.coverage.unreachable > 0 ||
+      evidence.explorer.findings.some((finding) => finding.status === 'unreachable'))
+  ) {
     return 'HIGH';
   }
 
@@ -173,6 +133,11 @@ function buildActual(status: TestStatus, evidence: ExecutionEvidence): string {
     return `${failedFunction.label} 기능 탐색 실패: ${failedFunction.decisionReason}`;
   }
 
+  const unreachableFunction = evidence.explorer?.findings.find((finding) => finding.status === 'unreachable');
+  if (unreachableFunction) {
+    return `${unreachableFunction.label} 기능 탐색 도달 불가: ${unreachableFunction.decisionReason}`;
+  }
+
   const serverError = evidence.networkErrors.find((error) => (error.status ?? 0) >= 500);
   if (serverError) {
     return `${serverError.status} ${serverError.statusText ?? 'Server Error'}: ${serverError.url}`;
@@ -205,14 +170,4 @@ function buildReproductionSteps(steps: StepResult[]): string[] {
   const relevantSteps = firstFailedIndex >= 0 ? steps.slice(0, firstFailedIndex + 1) : steps;
 
   return relevantSteps.map((step) => `${step.index}. ${step.description}`);
-}
-
-function redactUrlUserinfo(value: string): string {
-  return value.replace(/:\/\/([^:/?#\s]+):([^@/?#\s]+)@/g, '://');
-}
-
-function isSensitiveUrlParam(key: string): boolean {
-  return /^(access_token|refresh_token|id_token|api[_-]?key|token|secret|password|passwd|pwd|auth|authorization|code)$/i.test(
-    key,
-  );
 }
